@@ -79,6 +79,11 @@ def test_emulation_fields_match_latest_schema():
     }
     emulation.set_scrollbar_type_override(driver, "overlay")
     assert driver.calls[-1][1] == {"scrollbarType": "overlay"}
+    emulation.set_text_layout_mode_override(driver, "mobile", contexts="context-1")
+    assert driver.calls[-1][0] == "emulation.setTextLayoutModeOverride"
+    assert driver.calls[-1][1] == {"textLayoutMode": "mobile", "contexts": ["context-1"]}
+    emulation.set_text_layout_mode_override(driver, None)
+    assert driver.calls[-1][1] == {"textLayoutMode": None}
     emulation.set_forced_colors_mode_theme_override(driver, "none")
     assert driver.calls[-1][1] == {"theme": None}
 

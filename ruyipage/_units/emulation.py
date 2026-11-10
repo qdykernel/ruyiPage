@@ -468,6 +468,27 @@ class EmulationManager(object):
         )
         return self._supported(result)
 
+    def set_text_layout_mode(self, mode="mobile"):
+        """设置文字布局模式（移动端文字自动放大 / font inflation）。
+
+        Args:
+            mode: ``'mobile'`` 开启移动端文字自动放大；``None`` 或
+                ``'default'`` 用于清除覆盖。
+
+        Returns:
+            bool: ``True`` 表示当前浏览器支持该标准命令，``False`` 表示未实现。
+
+        适用场景：
+            - 模拟移动端 text-size-adjust 行为
+            - 判断当前 Firefox 是否支持 ``emulation.setTextLayoutModeOverride``
+        """
+        result = bidi_emulation.set_text_layout_mode_override(
+            self._owner._driver._browser_driver,
+            mode=mode,
+            contexts=self._ctx(),
+        )
+        return self._supported(result)
+
     def set_forced_colors_mode(self, mode="dark"):
         """设置强制颜色模式。
 

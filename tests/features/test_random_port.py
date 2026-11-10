@@ -182,7 +182,9 @@ def test_bidi_server_default_options_use_random_high_port(monkeypatch):
         def start(self):
             self.started = True
 
-    monkeypatch.setattr(remote_agent, "launch_firefox", lambda cmd: commands.append(cmd))
+    monkeypatch.setattr(
+        remote_agent, "launch_firefox", lambda cmd, env=None: commands.append(cmd)
+    )
     monkeypatch.setattr(
         remote_agent,
         "wait_for_firefox",

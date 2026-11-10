@@ -2,8 +2,8 @@
   "schema_version": 1,
   "scope": "core",
   "source": "https://w3c.github.io/webdriver-bidi/",
-  "source_revision": "27a2f4b1aa258bb8c6859eb7ee265add0f9840fb",
-  "source_date": "2026-08-25T10:57:04Z",
+  "source_revision": "343534861d70f58279671d3e6177d578a038cd55",
+  "source_date": "2026-11-09T12:42:45Z",
   "modules": [
     "session",
     "browser",
@@ -62,6 +62,7 @@
       "emulation.setViewportMetaOverride",
       "emulation.setScriptingEnabled",
       "emulation.setScrollbarTypeOverride",
+      "emulation.setTextLayoutModeOverride",
       "emulation.setTimezoneOverride",
       "emulation.setTouchOverride"
     ],
@@ -139,6 +140,6 @@
       "log.entryAdded"
     ]
   },
-  "total_commands": 67,
+  "total_commands": 68,
   "total_events": 24
 }

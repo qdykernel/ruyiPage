@@ -22,6 +22,11 @@ _SYSTEM_ACCESS_ARGUMENTS = {
 }
 
 
+# Firefox 159 移除了 --remote-allow-system-access 命令行参数（Bug 2054896），
+# 只认这个环境变量；命令行参数继续保留给 158 及更早版本。
+SYSTEM_ACCESS_ENV = "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"
+
+
 def _is_system_access_argument(arg):
     name = str(arg).strip().split("=", 1)[0]
     return name in _SYSTEM_ACCESS_ARGUMENTS
@@ -1647,6 +1652,26 @@ class FirefoxOptions(object):
         if snapshot_dir:
             self.set_snapshot_dir(snapshot_dir)
         return self
+
+    def build_env(self, base_env=None):
+        """构建 Firefox 进程的环境变量。
+
+        开启 system access 时设置 ``MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1``
+        （Firefox 159+ 唯一的开启方式）；未开启时移除继承来的该变量，
+        保证与 ``allow_system_access(False)`` 一致。
+
+        Args:
+            base_env: 基础环境变量，默认取 ``os.environ``。
+
+        Returns:
+            dict: 新的环境变量字典。
+        """
+        env = dict(os.environ if base_env is None else base_env)
+        if self.system_access_allowed:
+            env[SYSTEM_ACCESS_ENV] = "1"
+        else:
+            env.pop(SYSTEM_ACCESS_ENV, None)
+        return env
 
     def build_command(self):
         """构建 Firefox 启动命令行

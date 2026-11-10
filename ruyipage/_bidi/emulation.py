@@ -423,6 +423,15 @@ def set_scrollbar_type_override(driver, scrollbar_type="overlay", contexts=None,
     _scope(params, contexts, user_contexts)
     return _safe_run(driver, "emulation.setScrollbarTypeOverride", params, "emulation.setScrollbarTypeOverride")
 
+def set_text_layout_mode_override(driver, mode="mobile", contexts=None, user_contexts=None):
+    """emulation.setTextLayoutModeOverride: "mobile" 开启文字自动放大(font inflation)，None/"default" 清除。"""
+    value = None if mode in (None, "default") else mode
+    if value not in (None, "mobile"):
+        raise ValueError("mode must be mobile or None")
+    params = {"textLayoutMode": value}
+    _scope(params, contexts, user_contexts)
+    return _safe_run(driver, "emulation.setTextLayoutModeOverride", params, "emulation.setTextLayoutModeOverride")
+
 def set_forced_colors_mode_theme_override(driver, mode="none", contexts=None, user_contexts=None):
     theme = None if mode in (None, "none") else mode
     if theme not in (None, "light", "dark"):

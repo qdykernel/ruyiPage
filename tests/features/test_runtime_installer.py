@@ -47,10 +47,10 @@ def _make_tar_xz(path, entries, symlink=None):
     [
         (
             "win64",
-            "v1.2.78",
-            "158.0",
-            "firefox-158.0.en-US.win64-20261017.tar.xz",
-            "firefox-158.0-v1.2.78-win64",
+            "v1.2.79",
+            "159.0",
+            "firefox-159.0.en-US.win64-20261110.tar.xz",
+            "firefox-159.0-v1.2.79-win64",
         ),
         (
             "linux-x86_64",
@@ -70,8 +70,8 @@ def test_runtime_manifest_targets_latest_ruyipage_release(
 ):
     info = RUNTIMES[platform_key]
 
-    assert RELEASE_TAG == "v1.2.78"
-    assert FIREFOX_VERSION == "158.0"
+    assert RELEASE_TAG == "v1.2.79"
+    assert FIREFOX_VERSION == "159.0"
     assert info["release"] == release
     assert info["version"] == version
     assert info["asset"] == asset
@@ -86,7 +86,7 @@ def test_runtime_url_follows_each_platform_release():
     """平台构建进度不同步时，URL 必须跟随该平台自己的 release tag。"""
     lagging = dict(RUNTIMES["linux-x86_64"], release="v1.2.58")
 
-    assert "/download/v1.2.78/" in runtime_url(RUNTIMES["win64"])
+    assert "/download/v1.2.79/" in runtime_url(RUNTIMES["win64"])
     assert "/download/v1.2.58/" in runtime_url(lagging)
 
 

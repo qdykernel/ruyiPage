@@ -97,7 +97,7 @@ class BiDiServer:
         # 启动 Firefox（如需要）
         if launch and not opts.is_existing_only:
             cmd = opts.build_command()
-            self._process = launch_firefox(cmd)
+            self._process = launch_firefox(cmd, env=opts.build_env())
 
         # 等待就绪
         if not wait_for_firefox(host, port, timeout=30):

@@ -127,7 +127,9 @@ def render_report(snapshot: dict, coverage: dict) -> str:
         "",
         "External WebDriver BiDi specifications such as Bluetooth, Digital",
         "Credentials, Permissions, Speculation, and User-Agent Client Hints are",
-        "outside this core snapshot and are not counted as part of 67/24.",
+        "outside this core snapshot and are not counted as part of {}/{}.".format(
+            snapshot["total_commands"], snapshot["total_events"]
+        ),
         "",
         "## Summary",
         "",

@@ -1989,6 +1989,7 @@ class Firefox(object):
 
         cmd = opts.build_command()
         logger.info("启动 Firefox: %s", " ".join(cmd))
+        env = opts.build_env()
         # 新进程，旧的存活探测结果作废
         self._liveness_cache = None
 
@@ -2006,6 +2007,7 @@ class Firefox(object):
                         cmd,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
+                        env=env,
                         creationflags=flags,
                     )
                 except OSError:
@@ -2014,6 +2016,7 @@ class Firefox(object):
                         cmd,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
+                        env=env,
                         creationflags=CREATE_NO_WINDOW,
                     )
             else:
@@ -2023,6 +2026,7 @@ class Firefox(object):
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    env=env,
                     start_new_session=True,
                 )
         except FileNotFoundError:

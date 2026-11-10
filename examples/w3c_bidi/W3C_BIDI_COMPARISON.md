@@ -1,8 +1,8 @@
 # WebDriver BiDi Core Coverage
 
 - Source: https://w3c.github.io/webdriver-bidi/
-- Revision: `27a2f4b1aa258bb8c6859eb7ee265add0f9840fb`
-- Source date: 2026-08-25T10:57:04Z
+- Revision: `343534861d70f58279671d3e6177d578a038cd55`
+- Source date: 2026-11-09T12:42:45Z
 
 This report measures ruyiPage's low-level core protocol name surface.
 Parameter schemas are guarded by `tests/test_bidi_schema_conformance.py`
@@ -10,13 +10,13 @@ and browser runtime support is deliberately reported separately.
 
 External WebDriver BiDi specifications such as Bluetooth, Digital
 Credentials, Permissions, Speculation, and User-Agent Client Hints are
-outside this core snapshot and are not counted as part of 67/24.
+outside this core snapshot and are not counted as part of 68/24.
 
 ## Summary
 
 | Name surface | W3C | Covered | Missing | Coverage |
 | --- | ---: | ---: | ---: | ---: |
-| Commands | 67 | 67 | 0 | 100.0% |
+| Commands | 68 | 68 | 0 | 100.0% |
 | Events | 24 | 24 | 0 | 100.0% |
 
 Events are covered by the generic `page.events` subscriber, which preserves
@@ -29,7 +29,7 @@ the complete event payload in `BidiEvent.params`.
 | session | 5 | 5 | 0 | 0 |
 | browser | 7 | 7 | 0 | 0 |
 | browsingContext | 15 | 15 | 14 | 14 |
-| emulation | 13 | 13 | 0 | 0 |
+| emulation | 14 | 14 | 0 | 0 |
 | network | 13 | 13 | 5 | 5 |
 | script | 6 | 6 | 3 | 3 |
 | storage | 3 | 3 | 0 | 0 |
@@ -96,6 +96,7 @@ the complete event payload in `BidiEvent.params`.
 | `emulation.setViewportMetaOverride` | wrapped |
 | `emulation.setScriptingEnabled` | wrapped |
 | `emulation.setScrollbarTypeOverride` | wrapped |
+| `emulation.setTextLayoutModeOverride` | wrapped |
 | `emulation.setTimezoneOverride` | wrapped |
 | `emulation.setTouchOverride` | wrapped |
 

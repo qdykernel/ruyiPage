@@ -570,7 +570,7 @@ print(page.url)
 - [规范快照](examples/w3c_bidi/w3c_bidi_apis.json)
 - [覆盖报告](examples/w3c_bidi/W3C_BIDI_COMPARISON.md)
 
-当前核心规范快照中的 67 个命令均有 `_bidi` 底层封装，24 个事件均可通过
+当前核心规范快照中的 68 个命令均有 `_bidi` 底层封装，24 个事件均可通过
 `page.events` 通用入口订阅。Bluetooth、Permissions 等外部扩展规范单独统计；
 浏览器是否实现某个新命令仍取决于 Firefox 版本。
 
@@ -1626,6 +1626,7 @@ page.prompts.clear()
 page.emulation.set_network_offline(True)
 page.emulation.set_javascript_enabled(False)
 page.emulation.set_scrollbar_type("overlay")
+page.emulation.set_text_layout_mode("mobile")  # Firefox 159 尚未实现，返回 False
 page.emulation.apply_mobile_preset(
     width=390,
     height=844,

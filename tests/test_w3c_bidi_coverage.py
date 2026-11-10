@@ -57,7 +57,7 @@ def test_checked_in_w3c_snapshot_matches_expected_revision_shape():
     assert snapshot["scope"] == "core"
     assert snapshot["source"] == extractor.EDITOR_DRAFT_URL
     assert len(snapshot["source_revision"]) == 40
-    assert snapshot["total_commands"] == 67
+    assert snapshot["total_commands"] == 68
     assert snapshot["total_events"] == 24
 
 

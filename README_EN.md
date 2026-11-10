@@ -611,7 +611,7 @@ source-derived coverage report:
 - [Specification snapshot](examples/w3c_bidi/w3c_bidi_apis.json)
 - [Coverage report](examples/w3c_bidi/W3C_BIDI_COMPARISON.md)
 
-All 67 commands in the current core snapshot have low-level `_bidi` wrappers,
+All 68 commands in the current core snapshot have low-level `_bidi` wrappers,
 and all 24 events can be subscribed through the generic `page.events` entry
 point. External specifications such as Bluetooth and Permissions are tracked
 separately. Whether a new command works at runtime still depends on the Firefox
@@ -1630,6 +1630,7 @@ High-level entry: `page.emulation`
 page.emulation.set_network_offline(True)
 page.emulation.set_javascript_enabled(False)
 page.emulation.set_scrollbar_type("overlay")
+page.emulation.set_text_layout_mode("mobile")  # not implemented in Firefox 159 yet; returns False
 page.emulation.apply_mobile_preset(
     width=390,
     height=844,

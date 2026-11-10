@@ -112,6 +112,22 @@ def test_system_access_defaults_to_elevated_windows_only():
         assert "--remote-allow-system-access" not in regular_opts.build_command()
 
 
+def test_system_access_env_follows_option_for_firefox_159():
+    """Firefox 159 只认 MOZ_REMOTE_ALLOW_SYSTEM_ACCESS 环境变量。"""
+    env_name = firefox_options.SYSTEM_ACCESS_ENV
+    assert env_name == "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"
+    with mock.patch.object(
+        firefox_options, "_is_elevated_windows", return_value=False
+    ):
+        opts = FirefoxOptions()
+        env = opts.build_env({"PATH": "x", env_name: "1"})
+        assert env == {"PATH": "x"}
+
+        opts.allow_system_access()
+        env = opts.build_env({"PATH": "x"})
+        assert env == {"PATH": "x", env_name: "1"}
+
+
 def test_elevated_windows_probe_is_disabled_on_other_platforms():
     with mock.patch.object(firefox_options.sys, "platform", "linux"):
         assert firefox_options._is_elevated_windows() is False
