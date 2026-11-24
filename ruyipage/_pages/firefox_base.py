@@ -4523,7 +4523,8 @@ class FirefoxBase(BasePage):
 
     # ===== JavaScript 执行 =====
 
-    def run_js(self, script, *args, as_expr=None, timeout=None, sandbox=None):
+    def run_js(self, script, *args, as_expr=None, timeout=None, sandbox=None,
+               result_ownership="none"):
         """执行 JavaScript
 
         Args:
@@ -4532,12 +4533,18 @@ class FirefoxBase(BasePage):
             as_expr: 是否作为表达式执行（None 自动判断）
             timeout: 超时时间（秒）
             sandbox: BiDi sandbox 名称（隔离执行上下文）
+            result_ownership: 返回值的远程对象所有权，``'none'``（默认）或
+                ``'root'``。默认 ``'none'``：run_js 按值反序列化返回结果，不需要
+                在浏览器端保留句柄。早期版本默认 ``'root'`` 会让每次返回对象 /
+                数组 / 节点都在 Firefox 进程里留下一个永不释放的句柄，长时间循环
+                采集会导致浏览器内存持续增长。仅当你确实要拿句柄做
+                ``disown_handles`` 等底层操作时才传 ``'root'``。
 
         Returns:
             JS 执行的返回值（自动转换为 Python 对象）
         """
         return self._run_js(script, *args, as_expr=as_expr, sandbox=sandbox,
-                            timeout=timeout)
+                            timeout=timeout, result_ownership=result_ownership)
 
     def run_js_loaded(self, script, *args, as_expr=None, timeout=None):
         """等待页面加载完成后执行 JavaScript
@@ -4554,7 +4561,8 @@ class FirefoxBase(BasePage):
         self.wait.doc_loaded(timeout=timeout)
         return self.run_js(script, *args, as_expr=as_expr, timeout=timeout)
 
-    def _run_js(self, script, *args, as_expr=None, sandbox=None, timeout=None):
+    def _run_js(self, script, *args, as_expr=None, sandbox=None, timeout=None,
+                result_ownership="none"):
         """内部 JS 执行
 
         Detection rules (when ``as_expr is None``):
@@ -4581,7 +4589,7 @@ class FirefoxBase(BasePage):
             # ---------- expression mode ----------
             result = bidi_script.evaluate(
                 self._driver._browser_driver, self._context_id, script, sandbox=sandbox,
-                timeout=timeout,
+                timeout=timeout, result_ownership=result_ownership,
             )
         else:
             # ---------- function / callFunction mode ----------
@@ -4610,6 +4618,7 @@ class FirefoxBase(BasePage):
                 sandbox=sandbox,
                 arguments=serialized_args,
                 timeout=timeout,
+                result_ownership=result_ownership,
             )
 
         # 检查异常

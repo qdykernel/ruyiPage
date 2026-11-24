@@ -3,7 +3,7 @@
 # │ WARNING: 此文件由 scripts/generate_async_api.py 自动生成          │
 # │ 请勿手动编辑！修改后请重新运行生成器：                               │
 # │   python scripts/generate_async_api.py                          │
-# │ 生成时间: 2026-10-05 21:49:04                                        │
+# │ 生成时间: 2026-11-24 13:02:11                                        │
 # └──────────────────────────────────────────────────────────────────┘
 
 from .greenlet_bridge import greenlet_spawn as _bridge_greenlet_spawn
@@ -429,8 +429,8 @@ class AsyncFirefoxBase(AsyncFirefoxBaseMixin):
         _r = await greenlet_spawn(self._sync.respond_prompt, accept=accept, text=text, timeout=timeout)
         return _wrap_async_result(_r, self)
 
-    async def run_js(self, script, *args, as_expr=None, timeout=None, sandbox=None):
-        _r = await greenlet_spawn(self._sync.run_js, script, *args, as_expr=as_expr, timeout=timeout, sandbox=sandbox)
+    async def run_js(self, script, *args, as_expr=None, timeout=None, sandbox=None, result_ownership='none'):
+        _r = await greenlet_spawn(self._sync.run_js, script, *args, as_expr=as_expr, timeout=timeout, sandbox=sandbox, result_ownership=result_ownership)
         return _wrap_async_result(_r, self)
 
     async def run_js_loaded(self, script, *args, as_expr=None, timeout=None):
