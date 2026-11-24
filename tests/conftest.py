@@ -34,6 +34,7 @@ BROWSER_TEST_FILES = {
     "tests/features/test_cookies.py",
     "tests/features/test_data_collector.py",
     "tests/features/test_debugger.py",
+    "tests/features/test_element_link_resolution_browser.py",
     "tests/features/test_human_move_bounds.py",
     "tests/features/test_fingerprint_window_geometry.py",
     "tests/features/test_intercept_mock_fail.py",

@@ -64,6 +64,44 @@ if TYPE_CHECKING:
     from .._pages.firefox_frame import FirefoxFrame
 
 
+def _snap_viewport_to_device_pixels(width, height, dpr):
+    """把 CSS viewport 尺寸对齐到能产生整数物理像素的最近值。
+
+    当 ``尺寸 × devicePixelRatio`` 不是整数时（例如 DPR=1.5 配奇数高度 →
+    物理像素为 .5），配套内核的 ``browsingContext.setViewport`` 会一直等待
+    一个永远无法 settle 的合成结果而死锁（30s 超时）。半个物理像素本就无法
+    呈现，这里按 Chrome / Playwright 的做法对齐到最近的可表示尺寸。
+
+    DPR 为整数（含 1）时任意整数尺寸都可表示，原样返回。
+    """
+    try:
+        dpr = float(dpr)
+    except (TypeError, ValueError):
+        return width, height
+    if dpr <= 0 or dpr == int(dpr):
+        return width, height
+    from fractions import Fraction
+
+    q = Fraction(dpr).limit_denominator(1000).denominator
+    if q <= 1:
+        return width, height
+
+    def _snap(value):
+        try:
+            value = int(round(value))
+        except (TypeError, ValueError):
+            return value
+        rem = value % q
+        if rem == 0:
+            return value
+        down = value - rem
+        up = value + (q - rem)
+        chosen = down if rem * 2 < q else up
+        return chosen if chosen > 0 else q
+
+    return _snap(width), _snap(height)
+
+
 def _normalize_frame_url(url):
     if not url:
         return ""
@@ -5498,6 +5536,27 @@ class FirefoxBase(BasePage):
             - 快速调整页面可视区域
             - 与移动端模拟配合设置 viewport + DPR
         """
+        # 对齐到整数物理像素，规避内核在分数 DPR 下 setViewport 死锁（见
+        # _snap_viewport_to_device_pixels）。device_pixel_ratio 传入时按新值对齐，
+        # 否则按页面当前 window.devicePixelRatio 对齐。
+        eff_dpr = device_pixel_ratio
+        if eff_dpr is None:
+            try:
+                eff_dpr = self.run_js("return window.devicePixelRatio")
+            except Exception:
+                eff_dpr = None
+        if eff_dpr:
+            snapped_w, snapped_h = _snap_viewport_to_device_pixels(
+                width, height, eff_dpr
+            )
+            if (snapped_w, snapped_h) != (width, height):
+                logger.debug(
+                    "setViewport 尺寸 %sx%s 在 DPR=%s 下无法整数物理像素，"
+                    "对齐为 %sx%s",
+                    width, height, eff_dpr, snapped_w, snapped_h,
+                )
+                width, height = snapped_w, snapped_h
+
         kwargs = {
             "width": width,
             "height": height,

@@ -51,6 +51,7 @@ def test_browser_new_tab_includes_user_context():
 
     browser = Firefox.__new__(Firefox)
     browser._context_ids = ["root-ctx"]
+    browser._context_ids_lock = threading.Lock()
     browser._contexts = {}
     browser._driver = mock.Mock()
     browser._driver.run.return_value = {"context": "ctx-2"}
@@ -58,11 +59,12 @@ def test_browser_new_tab_includes_user_context():
 
     browser.new_tab(user_context="uc-1")
 
-    browser._driver.run.assert_called_once_with(
+    # new_tab 总以后台方式 create（issue #32），前台需求由随后的 activate 完成。
+    browser._driver.run.assert_any_call(
         "browsingContext.create",
         {
             "type": "tab",
-            "background": False,
+            "background": True,
             "referenceContext": "root-ctx",
             "userContext": "uc-1",
         },
@@ -629,6 +631,7 @@ def test_browser_new_tab_omits_user_context_for_default_context():
 
     browser = Firefox.__new__(Firefox)
     browser._context_ids = ["ctx-root"]
+    browser._context_ids_lock = threading.Lock()
     browser._driver = mock.Mock()
     browser._driver.run.return_value = {"context": "ctx-new"}
     browser._get_or_create_tab = mock.Mock(return_value=mock.Mock())

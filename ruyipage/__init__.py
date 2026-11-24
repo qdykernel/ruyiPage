@@ -17,9 +17,12 @@ RuyiPage - 基于 WebDriver BiDi 协议的 Firefox 浏览器自动化框架
     page = FirefoxPage(opts)
 """
 
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .version import __version__
+
+logger = logging.getLogger(__name__)
 from ._pages.firefox_base import FirefoxBase
 from ._pages.firefox_page import FirefoxPage
 from ._pages.firefox_tab import FirefoxTab
@@ -260,6 +263,12 @@ def launch(
         - 内部自动创建 FirefoxOptions 并套用 quick_start 预设。
         - 当你不确定该配置哪些参数时，先从 launch() 开始。
     """
+    # 私密模式下 Firefox 的 -private 与启动参数 --width/--height 冲突：两者同时出现时
+    # 窗口会落到 about:blank 而非 about:privatebrowsing（私密首页丢失）。因此私密模式
+    # 不把 window_size 交给 quick_start（避免生成 --width/--height），改为启动后用
+    # page.set_window_size() 调整真实窗口外框。
+    defer_window_size = bool(private) and bool(window_size) and len(window_size) == 2
+
     opts = FirefoxOptions()
     if port is not None:
         opts.set_port(port)
@@ -272,7 +281,7 @@ def launch(
         proxy=proxy,
         fpfile=fpfile,
         close_on_exit=close_on_exit,
-        window_size=window_size,
+        window_size=None if defer_window_size else window_size,
         timeout_base=timeout_base,
         timeout_page_load=timeout_page_load,
         timeout_script=timeout_script,
@@ -287,7 +296,13 @@ def launch(
     resolved_browser_path = resolve_firefox_path(browser_path)
     if resolved_browser_path:
         opts.set_browser_path(resolved_browser_path)
-    return FirefoxPage(opts)
+    page = FirefoxPage(opts)
+    if defer_window_size:
+        try:
+            page.set_window_size(window_size[0], window_size[1])
+        except Exception as e:  # pragma: no cover - 尺寸调整失败不应阻断启动
+            logger.debug("私密模式下启动后设置窗口尺寸失败: %s", e)
+    return page
 
 
 def attach(address="127.0.0.1:9222", xpath_picker=False):
