@@ -165,9 +165,11 @@ def _parse_multi_attr(locator_str, tag=''):
     parts = [p for p in parts if p]  # 过滤空串
 
     css_attrs = []
+    xpath_parts = []
     has_text = False
-    text_val = ''
 
+    # 一次遍历同时产出 CSS 与 XPath 两种条件：旧实现把 parts 解析了两遍，
+    # 两份分支容易走偏（XPath 那一份就漏了取值转义）。
     for part in parts:
         if '=' in part:
             attr, val = part.split('=', 1)
@@ -176,28 +178,20 @@ def _parse_multi_attr(locator_str, tag=''):
 
             if attr == 'text()':
                 has_text = True
-                text_val = val
+                xpath_parts.append(
+                    'contains(text(), {})'.format(_xpath_literal(val)))
             else:
                 css_attrs.append("[{attr}='{val}']".format(
                     attr=attr, val=_css_escape_value(val)))
+                xpath_parts.append(
+                    '@{}={}'.format(attr, _xpath_literal(val)))
         else:
-            css_attrs.append('[{}]'.format(part.strip()))
+            bare = part.strip()
+            css_attrs.append('[{}]'.format(bare))
+            xpath_parts.append('@{}'.format(bare))
 
     if has_text:
         # 有 text() 需要用 XPath
-        xpath_parts = []
-        for part in parts:
-            if '=' in part:
-                attr, val = part.split('=', 1)
-                attr = attr.strip()
-                val = val.strip()
-                if attr == 'text()':
-                    xpath_parts.append('contains(text(), "{}")'.format(val))
-                else:
-                    xpath_parts.append('@{}="{}"'.format(attr, val))
-            else:
-                xpath_parts.append('@{}'.format(part.strip()))
-
         xpath = '//{tag}[{conditions}]'.format(
             tag=tag or '*',
             conditions=' and '.join(xpath_parts)
@@ -211,6 +205,27 @@ def _parse_multi_attr(locator_str, tag=''):
 def _css_escape_value(val):
     """转义 CSS 属性值中的特殊字符"""
     return val.replace("'", "\\'").replace('"', '\\"')
+
+
+def _xpath_literal(val):
+    """把取值包装成 XPath 1.0 字符串字面量。
+
+    XPath 1.0 的字符串字面量内部没有转义语法，所以同时含单双引号的取值只能
+    用 ``concat()`` 拼出来。直接把取值插进 ``"..."`` 会生成语法错误的表达式
+    （例如查 ``@@title=say "hi"`` 时）。
+
+    Args:
+        val: 原始取值。
+
+    Returns:
+        str: 可直接嵌入 XPath 谓词的表达式。
+    """
+    if '"' not in val:
+        return '"{}"'.format(val)
+    if "'" not in val:
+        return "'{}'".format(val)
+    chunks = ['"{}"'.format(chunk) for chunk in val.split('"')]
+    return 'concat({})'.format(', \'"\', '.join(chunks))
 
 
 def _looks_like_css_selector(s):

@@ -417,16 +417,22 @@ class CaptureManager(object):
                 result = bidi_session.subscribe(browser_driver, events)
             self._subscription_id = result.get("subscription")
 
-            driver.set_callback("network.beforeRequestSent", self._on_request)
+            driver.set_callback(
+                "network.beforeRequestSent", self._on_request, owner="capture"
+            )
             registered_events.append("network.beforeRequestSent")
-            driver.set_callback("network.responseCompleted", self._on_response)
+            driver.set_callback(
+                "network.responseCompleted", self._on_response, owner="capture"
+            )
             registered_events.append("network.responseCompleted")
-            driver.set_callback("network.fetchError", self._on_fetch_error)
+            driver.set_callback(
+                "network.fetchError", self._on_fetch_error, owner="capture"
+            )
             registered_events.append("network.fetchError")
         except Exception:
             for event in registered_events:
                 try:
-                    driver.remove_callback(event)
+                    driver.remove_callback(event, owner="capture")
                 except Exception:
                     pass
             if self._subscription_id:
@@ -485,9 +491,13 @@ class CaptureManager(object):
 
         driver = self._capture_driver
         if driver:
-            driver.remove_callback("network.beforeRequestSent")
-            driver.remove_callback("network.responseCompleted")
-            driver.remove_callback("network.fetchError")
+            driver.remove_callback(
+                "network.beforeRequestSent", owner="capture"
+            )
+            driver.remove_callback(
+                "network.responseCompleted", owner="capture"
+            )
+            driver.remove_callback("network.fetchError", owner="capture")
 
         collector = self._response_collector or self._request_collector
         if collector:

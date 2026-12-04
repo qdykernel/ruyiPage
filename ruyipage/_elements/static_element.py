@@ -21,10 +21,14 @@
 
 import re
 from functools import lru_cache
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
 from ..errors import LocatorError
 from .._functions.locator import parse_locator
+
+if TYPE_CHECKING:  # 只出现在返回值注解里，运行期按需惰性导入
+    from .none_element import NoneElement
 
 # 判断一段 HTML 是不是「整篇文档」而不是「元素片段」。
 # page.html 是整篇文档，element.html 是片段，两者的根节点处理方式不同。

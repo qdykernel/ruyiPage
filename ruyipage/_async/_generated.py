@@ -3,7 +3,7 @@
 # │ WARNING: 此文件由 scripts/generate_async_api.py 自动生成          │
 # │ 请勿手动编辑！修改后请重新运行生成器：                               │
 # │   python scripts/generate_async_api.py                          │
-# │ 生成时间: 2026-11-24 13:02:11                                        │
+# │ 生成时间: 2026-12-04 14:48:04                                        │
 # └──────────────────────────────────────────────────────────────────┘
 
 from .greenlet_bridge import greenlet_spawn as _bridge_greenlet_spawn
@@ -110,10 +110,6 @@ class AsyncFirefoxBase(AsyncFirefoxBaseMixin):
     @property
     def tab_id(self):
         return self._sync.tab_id
-
-    async def get_cookies(self):
-        _r = await greenlet_spawn(lambda: self._sync.cookies)
-        return _wrap_async_result(_r, self)
 
     async def get_html(self):
         _r = await greenlet_spawn(lambda: self._sync.html)

@@ -17,7 +17,8 @@ def _make_page():
 def _capture_callbacks(page):
     callbacks = {}
 
-    def set_callback(event, callback, context=None, immediate=False):
+    def set_callback(event, callback, context=None, immediate=False,
+                     owner=None):
         callbacks[event] = callback
 
     page._driver._browser_driver.set_callback.side_effect = set_callback

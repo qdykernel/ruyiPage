@@ -607,14 +607,22 @@ class FirefoxElement(BaseElement):
                     center = self._get_center() or {"x": 0, "y": 0}
                     import json
 
+                    cx = int(center.get("x", 0))
+                    cy = int(center.get("y", 0))
+                    # %-formatting, not str.format: the JS body is full of
+                    # literal braces that str.format parses as field names.
                     self._owner.run_js(
-                        "if(window.__ruyiAV){window.__ruyiAV.moves([[{x},{y}]]);window.__ruyiAV.click({x},{y},0);window.__ruyiAV.highlight({rect},{label})}".format(
-                            x=int(center.get("x", 0)),
-                            y=int(center.get("y", 0)),
-                            rect=json.dumps(rect),
-                            label=json.dumps(
-                                "{} input[js]".format(self.tag or "element")
-                            ),
+                        "if(window.__ruyiAV){"
+                        "window.__ruyiAV.moves([[%d,%d]]);"
+                        "window.__ruyiAV.click(%d,%d,0);"
+                        "window.__ruyiAV.highlight(%s,%s)}"
+                        % (
+                            cx,
+                            cy,
+                            cx,
+                            cy,
+                            json.dumps(rect),
+                            json.dumps("%s input[js]" % (self.tag or "element")),
                         ),
                         as_expr=True,
                     )

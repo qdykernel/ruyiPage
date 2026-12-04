@@ -1899,13 +1899,19 @@ class Firefox(object):
 
         sub = bidi_session.subscribe(self._driver, ["network.authRequired"])
         self._proxy_auth_subscription_id = sub.get("subscription")
-        self._driver.set_callback("network.authRequired", self._on_proxy_auth_required)
+        self._driver.set_callback(
+            "network.authRequired",
+            self._on_proxy_auth_required,
+            owner="proxy_auth",
+        )
 
     def _teardown_proxy_auth(self):
         """清理浏览器级代理认证拦截。"""
         if self._driver:
             try:
-                self._driver.remove_callback("network.authRequired")
+                self._driver.remove_callback(
+                    "network.authRequired", owner="proxy_auth"
+                )
             except Exception:
                 pass
 
@@ -1997,7 +2003,6 @@ class Firefox(object):
             # 在 Windows 上使用 CREATE_NO_WINDOW 避免弹出控制台
             # CREATE_BREAKAWAY_FROM_JOB 使 Firefox 脱离 Python 的 Job Object，
             # 避免 IDE 调试器停止时连带杀死浏览器进程
-            kwargs = {}
             if sys.platform == "win32":
                 CREATE_NO_WINDOW = 0x08000000
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -2296,18 +2301,26 @@ class Firefox(object):
 
         # 注册事件处理
         self._driver.set_callback(
-            "browsingContext.contextCreated", self._on_context_created
+            "browsingContext.contextCreated",
+            self._on_context_created,
+            owner="browser_contexts",
         )
         self._driver.set_callback(
-            "browsingContext.contextDestroyed", self._on_context_destroyed
+            "browsingContext.contextDestroyed",
+            self._on_context_destroyed,
+            owner="browser_contexts",
         )
         self._driver.set_callback(
-            "browsingContext.load", self._on_navigation_event, immediate=True
+            "browsingContext.load",
+            self._on_navigation_event,
+            immediate=True,
+            owner="browser_contexts",
         )
         self._driver.set_callback(
             "browsingContext.domContentLoaded",
             self._on_navigation_event,
             immediate=True,
+            owner="browser_contexts",
         )
 
     def _setup_download_behavior(self):

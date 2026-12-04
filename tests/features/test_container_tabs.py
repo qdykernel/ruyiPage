@@ -221,7 +221,7 @@ def test_browser_subscribe_events_falls_back_when_one_event_invalid():
             self.successful_events.extend(events)
             return {"subscription": "sub-{}".format(len(self.subscribe_calls))}
 
-        def set_callback(self, event, callback, immediate=False):
+        def set_callback(self, event, callback, immediate=False, owner=None):
             self.callbacks.append((event, callback, immediate))
 
     browser = Firefox.__new__(Firefox)
@@ -353,7 +353,7 @@ def test_browser_try_connect_survives_invalid_event_subscription(monkeypatch):
             self.successful_events.extend(events)
             return {"subscription": "sub-{}".format(len(self.subscribe_calls))}
 
-        def set_callback(self, event, callback, immediate=False):
+        def set_callback(self, event, callback, immediate=False, owner=None):
             self.callbacks.append((event, callback, immediate))
 
     fake_driver = FakeDriver()

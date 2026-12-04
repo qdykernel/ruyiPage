@@ -123,7 +123,10 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Awaitable, Any, Callable, Dict, List, Mapping, Optional, Tuple, Union, cast
+from typing import (
+    Awaitable, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple,
+    Union, cast,
+)
 
 
 DEFAULT_GEOLOCATION_ACCURACY = 15000
@@ -1413,6 +1416,142 @@ def pick_fingerprint(
 
 
 # ---------------------------------------------------------------------------
+# Font whitelist (fpfile ``fonts.whitelist``)
+# ---------------------------------------------------------------------------
+
+# Firefox >= 158 isolates font visibility through the fpfile key
+# ``fonts.whitelist`` (``gfxPlatformFontList::LoadEnabledFontsList``). When the
+# key is absent the whitelist stays inactive and every family installed on the
+# host machine remains enumerable through ``measureText`` / ``getClientRects``
+# fallback - i.e. the real machine's font table leaks and routinely contradicts
+# the spoofed locale (a US profile exposing SimSun/KaiTi is an obvious tell).
+#
+# The legacy ``font_system`` key is a *different* feature: it only names the
+# ``system-ui`` generic family. It is still written for older kernels but no
+# longer substitutes for a whitelist.
+
+# Families present on a stock en-US Windows 11 install, including the pan-CJK
+# compatibility faces that genuinely ship in the base image.
+_WINDOWS_BASE_FONTS: Tuple[str, ...] = (
+    "Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria",
+    "Cambria Math", "Candara", "Comic Sans MS", "Consolas", "Constantia",
+    "Corbel", "Courier New", "Ebrima", "Franklin Gothic Medium", "Gabriola",
+    "Gadugi", "Georgia", "HoloLens MDL2 Assets", "Impact", "Ink Free",
+    "Javanese Text", "Leelawadee UI", "Lucida Console",
+    "Lucida Sans Unicode", "Malgun Gothic", "Marlett", "Microsoft Himalaya",
+    "Microsoft JhengHei", "Microsoft New Tai Lue", "Microsoft PhagsPa",
+    "Microsoft Sans Serif", "Microsoft Tai Le", "Microsoft YaHei",
+    "Microsoft Yi Baiti", "MingLiU-ExtB", "Mongolian Baiti", "MS Gothic",
+    "MV Boli", "Myanmar Text", "Nirmala UI", "Palatino Linotype",
+    "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe Print", "Segoe Script",
+    "Segoe UI", "Segoe UI Emoji", "Segoe UI Historic", "Segoe UI Symbol",
+    "Segoe UI Variable", "SimSun", "Sitka", "Sylfaen", "Symbol", "Tahoma",
+    "Times New Roman", "Trebuchet MS", "Verdana", "Webdings", "Wingdings",
+    "Yu Gothic",
+)
+
+# Families that only appear once the matching Windows language pack is
+# installed. Keyed by ``language_primary``, then by the bare language subtag.
+_WINDOWS_LOCALE_FONTS: Dict[str, Tuple[str, ...]] = {
+    "zh-CN": (
+        "SimHei", "KaiTi", "FangSong", "DengXian", "SimSun-ExtB",
+        "Microsoft YaHei UI",
+    ),
+    "zh-TW": (
+        "MingLiU", "PMingLiU", "DFKai-SB", "MingLiU_HKSCS",
+        "Microsoft JhengHei UI",
+    ),
+    "zh-HK": (
+        "MingLiU", "PMingLiU", "DFKai-SB", "MingLiU_HKSCS",
+        "MingLiU_HKSCS-ExtB", "Microsoft JhengHei UI",
+    ),
+    "ja-JP": (
+        "MS Mincho", "MS PGothic", "MS PMincho", "MS UI Gothic", "Meiryo",
+        "Meiryo UI", "Yu Gothic UI", "Yu Mincho", "UD Digi Kyokasho",
+    ),
+    "ko-KR": (
+        "Batang", "BatangChe", "Dotum", "DotumChe", "Gulim", "GulimChe",
+        "Gungsuh", "GungsuhChe",
+    ),
+    "th-TH": (
+        "Leelawadee", "Angsana New", "AngsanaUPC", "Browallia New",
+        "BrowalliaUPC", "Cordia New", "CordiaUPC", "DilleniaUPC",
+        "EucrosiaUPC", "FreesiaUPC", "IrisUPC", "JasmineUPC", "KodchiangUPC",
+        "LilyUPC",
+    ),
+}
+
+
+def windows_font_whitelist(language_primary: str) -> Tuple[str, ...]:
+    """Return the deterministic Windows font set for one locale.
+
+    The result is the stock en-US Windows 11 family list plus the language-pack
+    families implied by ``language_primary`` (for example ``zh-CN`` adds
+    SimHei / KaiTi / FangSong). Order is stable so repeated runs produce
+    byte-identical fpfiles.
+
+    Parameters
+    ----------
+    language_primary : str
+        BCP-47 locale such as ``"en-US"`` or ``"zh-CN"``. Unknown values fall
+        back to the base list.
+
+    Returns
+    -------
+    tuple of str
+        Font family names, de-duplicated, base families first.
+    """
+    tag = (language_primary or "").strip()
+    extra = _WINDOWS_LOCALE_FONTS.get(tag)
+    if extra is None and tag:
+        # Fall back on the bare language subtag so both "ja" and "ja-JP"
+        # resolve, and so an unlisted region ("zh-SG") still gets its
+        # language-pack families.
+        subtag = tag.split("-", 1)[0]
+        for key, value in _WINDOWS_LOCALE_FONTS.items():
+            if key.split("-", 1)[0] == subtag:
+                extra = value
+                break
+    names: List[str] = []
+    seen = set()
+    for name in _WINDOWS_BASE_FONTS + tuple(extra or ()):
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+    return tuple(names)
+
+
+_CANVAS_STRENGTH_VALUES = ("low", "medium", "high", "0", "1", "2", "3")
+
+
+def _validate_canvas_mode(value: Any) -> str:
+    """Normalise ``canvas_mode``; anything but ``"pixel"`` disables noise."""
+    if value is None or value is False:
+        return "off"
+    text = str(value).strip().lower()
+    if not text:
+        return "off"
+    if text == "pixel":
+        return "pixel"
+    if text in ("off", "none", "false", "0", "native"):
+        return "off"
+    raise FingerprintError(
+        "canvas_mode must be 'pixel' or 'off', got %r" % (value,)
+    )
+
+
+def _validate_canvas_strength(value: Any) -> str:
+    """Normalise ``canvas_strength``; ``"0"`` keeps pixel mode but no noise."""
+    text = str(value).strip().lower()
+    if text not in _CANVAS_STRENGTH_VALUES:
+        raise FingerprintError(
+            "canvas_strength must be one of %s, got %r"
+            % (", ".join(_CANVAS_STRENGTH_VALUES), value)
+        )
+    return text
+
+
+# ---------------------------------------------------------------------------
 # fpfile writer (firefox-fingerprintBrowser format)
 # ---------------------------------------------------------------------------
 
@@ -1426,7 +1565,8 @@ _RESERVED_KEYS: Tuple[str, ...] = (
     "speech.voices.local", "speech.voices.remote",
     "speech.voices.local.langs", "speech.voices.remote.langs",
     "speech.voices.default.name", "speech.voices.default.lang",
-    "font_system", "useragent", "hardwareConcurrency",
+    "font_system", "fonts.whitelist",
+    "useragent", "hardwareConcurrency",
     "webgl.vendor", "webgl.renderer", "webgl.version", "webgl.glsl_version",
     "webgl.unmasked_vendor", "webgl.unmasked_renderer",
     "webgl.max_texture_size", "webgl.max_cube_map_texture_size",
@@ -1706,6 +1846,9 @@ def write_fpfile(
     geolocation_speed: Optional[float] = None,
     geolocation_timestamp: Any = "now",
     geolocation_permission: str = "granted",
+    canvas_mode: Any = "pixel",
+    canvas_strength: Any = "low",
+    fonts_whitelist: Optional[Sequence[str]] = None,
     extra: Optional[Dict[str, str]] = None,
 ) -> None:
     """Serialize ``(geo, fp)`` to a firefox-fingerprintBrowser fpfile.
@@ -1741,6 +1884,24 @@ def write_fpfile(
     geolocation_* : optional
         Complete kernel geolocation profile. Latitude and longitude default
         to the proxy-derived ``GeoInfo`` coordinates.
+    canvas_mode : {"pixel", "off"}, optional
+        Canvas pixel-noise mode. ``"pixel"`` (default) keeps the kernel's
+        per-pixel perturbation. ``"off"`` writes ``canvas.mode:off`` and omits
+        the remaining ``canvas.*`` noise keys, restoring byte-exact native
+        rendering. The kernel perturbs every non-white pixel, so a solid
+        ``fillRect`` reads back as several colours; sites that run a
+        solid-fill integrity check treat that as canvas tampering. Turn it off
+        when a target checks pixel consistency rather than canvas entropy.
+    canvas_strength : {"low", "medium", "high", "0".."3"}, optional
+        Noise amplitude in low-order bits. ``"0"`` keeps ``canvas.mode:pixel``
+        (so the canvas key and PNG metadata policy still apply) while
+        disabling pixel perturbation itself.
+    fonts_whitelist : sequence of str, optional
+        Families written to ``fonts.whitelist``. ``None`` (default) derives a
+        deterministic Windows set from the profile locale via
+        :func:`windows_font_whitelist`. Pass an empty sequence to omit the key
+        entirely, which leaves the kernel whitelist inactive and lets the host
+        machine's real font table leak.
     extra : dict, optional
         Additional ``key: value`` pairs appended after the core fields.
         Cannot override any reserved key (see ``_RESERVED_KEYS``).
@@ -1755,6 +1916,22 @@ def write_fpfile(
     """
     canvas_seed = _validate_seed("canvas_seed", fp.canvas_seed)
     audio_seed = _validate_seed("audio_seed", fp.audio_seed)
+    canvas_mode_value = _validate_canvas_mode(canvas_mode)
+    canvas_strength_value = _validate_canvas_strength(canvas_strength)
+    if fonts_whitelist is None:
+        font_names: Tuple[str, ...] = windows_font_whitelist(
+            fp.country.language_primary
+        )
+    else:
+        font_names = tuple(
+            name for name in (str(raw).strip() for raw in fonts_whitelist) if name
+        )
+    for font_name in font_names:
+        if any(char in font_name for char in "|,:=\r\n"):
+            raise FingerprintError(
+                "font family names must not contain list delimiters: %r"
+                % (font_name,)
+            )
     webrtc_local_ipv4 = _validate_webrtc_ip(
         "webrtc_local_ipv4", webrtc_local_ipv4, 4
     )
@@ -1846,6 +2023,8 @@ def write_fpfile(
     a("speech.voices.default.lang:" + country.speech_default_lang)
 
     a("font_system:" + hw.font_system)
+    if font_names:
+        a("fonts.whitelist:" + "|".join(font_names))
     a("useragent:" + fp.useragent)
     a("hardwareConcurrency:" + str(hw.hardware_concurrency))
 
@@ -1865,12 +2044,17 @@ def write_fpfile(
     for param_key, param_value in w.params:
         a("{}:{}".format(param_key, param_value))
 
-    a("canvas.mode:pixel")
-    a("canvas.seed:" + str(canvas_seed))
-    a("canvas.strength:low")
-    a("canvas.preserveAlpha:true")
-    a("canvas.preserveWhitePoint:true")
-    a("canvas.pngMetadata:false")
+    if canvas_mode_value == "pixel":
+        a("canvas.mode:pixel")
+        a("canvas.seed:" + str(canvas_seed))
+        a("canvas.strength:" + canvas_strength_value)
+        a("canvas.preserveAlpha:true")
+        a("canvas.preserveWhitePoint:true")
+        a("canvas.pngMetadata:false")
+    else:
+        # Any value other than "pixel" leaves Config::mMode at Mode::None, so
+        # the kernel takes its native zero-noise path.
+        a("canvas.mode:" + canvas_mode_value)
     a("audio.seed:" + str(audio_seed))
 
     proxy_scheme = (proxy_scheme or "http").strip().lower()
@@ -2280,6 +2464,9 @@ def apply_smart_fingerprint(
     set_fpfile_on_opts: bool = True,
     set_startup_page_on_opts: bool = True,
     set_window_size_on_opts: bool = False,
+    canvas_mode: Any = "pixel",
+    canvas_strength: Any = "low",
+    fonts_whitelist: Optional[Sequence[str]] = None,
     extra: Optional[Dict[str, str]] = None,
     logger: Optional[Callable[[str], None]] = None,
 ) -> FingerprintContext:
@@ -2510,6 +2697,9 @@ def apply_smart_fingerprint(
         geolocation_speed=geolocation.speed,
         geolocation_timestamp=geolocation.timestamp,
         geolocation_permission=geolocation.permission,
+        canvas_mode=canvas_mode,
+        canvas_strength=canvas_strength,
+        fonts_whitelist=fonts_whitelist,
         extra=extra,
     )
     log("[fp] fpfile " + fpfile_path)

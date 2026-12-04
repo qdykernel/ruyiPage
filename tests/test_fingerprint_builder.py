@@ -37,6 +37,7 @@ from ruyipage._fingerprint.builder import (
     get_country_profile,
     list_hardware_profiles,
     pick_fingerprint,
+    windows_font_whitelist,
     write_fpfile,
 )
 
@@ -594,6 +595,7 @@ def test_write_fpfile_schema(tmp_path):
         "speech.voices.default.name",
         "speech.voices.default.lang",
         "font_system",
+        "fonts.whitelist",
         "useragent",
         "hardwareConcurrency",
         "webgl.vendor",
@@ -738,6 +740,7 @@ def test_write_fpfile_default_omits_webrtc_overrides_and_auth(tmp_path):
         "speech.voices.default.name",
         "speech.voices.default.lang",
         "font_system",
+        "fonts.whitelist",
         "useragent",
         "hardwareConcurrency",
         "webgl.vendor",
@@ -2112,3 +2115,145 @@ def test_write_fpfile_emits_every_webgl_key(tmp_path):
     webgl_keys = [k for k in keys if k.startswith("webgl")]
     assert len(webgl_keys) == len(set(webgl_keys))
     assert len(webgl_keys) == 12 + len(fp.hardware.webgl.params)
+
+
+# ---------------------------------------------------------------------------
+# 13) canvas noise switch and fonts.whitelist emission
+# ---------------------------------------------------------------------------
+
+
+def _fpfile_lines(tmp_path, geo=None, fp=None, **kwargs):
+    geo = geo if geo is not None else _make_geo()
+    fp = fp if fp is not None else pick_fingerprint(geo, rng=random.Random(7))
+    out = tmp_path / "fpfile.txt"
+    write_fpfile(str(out), geo, fp, **kwargs)
+    return out.read_text(encoding="utf-8").splitlines()
+
+
+def _value_of(lines, key):
+    prefix = key + ":"
+    for line in lines:
+        if line.startswith(prefix):
+            return line[len(prefix):]
+    return None
+
+
+def test_canvas_noise_is_on_by_default(tmp_path):
+    """The default profile keeps the kernel's pixel perturbation."""
+    lines = _fpfile_lines(tmp_path)
+    assert _value_of(lines, "canvas.mode") == "pixel"
+    assert _value_of(lines, "canvas.strength") == "low"
+    assert _value_of(lines, "canvas.seed") is not None
+
+
+@pytest.mark.parametrize("mode", ["off", "none", "OFF", None, False])
+def test_canvas_mode_off_drops_every_noise_key(tmp_path, mode):
+    """Anything but 'pixel' must leave the kernel on its native path.
+
+    ``Config::IsEnabled()`` requires ``mMode == Mode::Pixel``, so writing any
+    other value disables perturbation. The seed and strength keys are dropped
+    as well so the file cannot be misread as "noise configured but inert".
+    """
+    lines = _fpfile_lines(tmp_path, canvas_mode=mode)
+    assert _value_of(lines, "canvas.mode") == "off"
+    for dropped in (
+        "canvas.seed",
+        "canvas.strength",
+        "canvas.preserveAlpha",
+        "canvas.preserveWhitePoint",
+        "canvas.pngMetadata",
+    ):
+        assert _value_of(lines, dropped) is None
+
+
+def test_canvas_strength_zero_keeps_pixel_mode(tmp_path):
+    """``ShouldPerturbPixels()`` also needs strength > 0."""
+    lines = _fpfile_lines(tmp_path, canvas_strength="0")
+    assert _value_of(lines, "canvas.mode") == "pixel"
+    assert _value_of(lines, "canvas.strength") == "0"
+
+
+@pytest.mark.parametrize("strength", ["low", "medium", "high", "2"])
+def test_canvas_strength_accepts_kernel_vocabulary(tmp_path, strength):
+    lines = _fpfile_lines(tmp_path, canvas_strength=strength)
+    assert _value_of(lines, "canvas.strength") == strength
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"canvas_mode": "pixelated"}, "canvas_mode"),
+        ({"canvas_strength": "ultra"}, "canvas_strength"),
+        ({"canvas_strength": "4"}, "canvas_strength"),
+    ],
+)
+def test_canvas_switch_rejects_unknown_values(tmp_path, kwargs, message):
+    geo = _make_geo()
+    fp = pick_fingerprint(geo, rng=random.Random(7))
+    with pytest.raises(FingerprintError, match=message):
+        write_fpfile(str(tmp_path / "fpfile.txt"), geo, fp, **kwargs)
+
+
+def test_fonts_whitelist_is_written_by_default(tmp_path):
+    """Without this key the kernel whitelist stays inactive (host fonts leak)."""
+    lines = _fpfile_lines(tmp_path)
+    value = _value_of(lines, "fonts.whitelist")
+    assert value
+    families = value.split("|")
+    assert "Segoe UI" in families
+    assert "Arial" in families
+    assert len(families) == len(set(families))
+
+
+def test_fonts_whitelist_follows_profile_locale(tmp_path):
+    """A US profile must not advertise Chinese language-pack families."""
+    us_geo = _make_geo(country_code="US", timezone="America/Los_Angeles")
+    cn_geo = _make_geo(country_code="CN", timezone="Asia/Shanghai")
+    us = set(
+        _value_of(_fpfile_lines(tmp_path, geo=us_geo), "fonts.whitelist").split("|")
+    )
+    cn = set(
+        _value_of(_fpfile_lines(tmp_path, geo=cn_geo), "fonts.whitelist").split("|")
+    )
+
+    assert {"KaiTi", "SimHei", "FangSong"} <= cn
+    assert not {"KaiTi", "SimHei", "FangSong"} & us
+    # The pan-CJK compatibility faces ship in the stock en-US image, so they
+    # must stay in both lists.
+    assert "SimSun" in us and "SimSun" in cn
+    assert us < cn
+
+
+def test_fonts_whitelist_accepts_explicit_list(tmp_path):
+    lines = _fpfile_lines(tmp_path, fonts_whitelist=["Arial", " Segoe UI ", ""])
+    assert _value_of(lines, "fonts.whitelist") == "Arial|Segoe UI"
+
+
+def test_empty_fonts_whitelist_omits_the_key(tmp_path):
+    """An explicit empty list is the documented opt-out."""
+    lines = _fpfile_lines(tmp_path, fonts_whitelist=())
+    assert _value_of(lines, "fonts.whitelist") is None
+    assert _value_of(lines, "font_system") is not None
+
+
+def test_fonts_whitelist_rejects_list_delimiters(tmp_path):
+    """A '|' or ',' inside a family name would silently split the entry."""
+    geo = _make_geo()
+    fp = pick_fingerprint(geo, rng=random.Random(7))
+    for bad in ("Bad|Name", "Bad,Name", "Bad:Name"):
+        with pytest.raises(FingerprintError, match="delimiters"):
+            write_fpfile(
+                str(tmp_path / "fpfile.txt"), geo, fp, fonts_whitelist=[bad]
+            )
+
+
+def test_windows_font_whitelist_is_deterministic_and_locale_aware():
+    assert windows_font_whitelist("en-US") == windows_font_whitelist("en-US")
+    assert windows_font_whitelist("en-US") == windows_font_whitelist("fr-FR")
+    # Unknown or empty locales fall back to the base list.
+    assert windows_font_whitelist("xx-YY") == windows_font_whitelist("en-US")
+    assert windows_font_whitelist("") == windows_font_whitelist("en-US")
+    # A bare subtag still resolves to its language-pack extras.
+    assert "MS Mincho" in windows_font_whitelist("ja-JP")
+    assert "MS Mincho" in windows_font_whitelist("ja")
+    assert "Gulim" in windows_font_whitelist("ko-KR")

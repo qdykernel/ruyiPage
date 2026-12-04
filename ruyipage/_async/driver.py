@@ -108,18 +108,24 @@ class AsyncBiDiDriverBridge:
 
     # ── 事件处理 ──────────────────────────────────────────────────────────
 
-    def set_callback(self, event, callback, context=None, immediate=False):
-        """注册事件回调（同步方法，可从任何线程调用）"""
-        key = (event, context)
+    def set_callback(self, event, callback, context=None, immediate=False,
+                     owner=None):
+        """注册事件回调（同步方法，可从任何线程调用）
+
+        ``owner`` 让同一个 (event, context) 容纳多个订阅方，语义与
+        ``BrowserBiDiDriver.set_callback`` 一致。
+        """
+        key = (event, context, owner)
         target = self._immediate_handlers if immediate else self._event_handlers
         if callback is None:
             target.pop(key, None)
         else:
             target[key] = callback
 
-    def remove_callback(self, event, context=None, immediate=False):
-        """移除事件回调"""
-        self.set_callback(event, None, context, immediate)
+    def remove_callback(self, event, context=None, immediate=False,
+                        owner=None):
+        """移除事件回调（必须与注册时的 owner 一致）"""
+        self.set_callback(event, None, context, immediate, owner)
 
     # ── 内部 ──────────────────────────────────────────────────────────────
 

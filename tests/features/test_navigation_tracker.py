@@ -30,10 +30,10 @@ class FakePageDriver:
         self._browser_driver = browser_driver
         self.callbacks = {}
 
-    def set_callback(self, event, callback):
+    def set_callback(self, event, callback, immediate=False, owner=None):
         self.callbacks[event] = callback
 
-    def remove_callback(self, event):
+    def remove_callback(self, event, immediate=False, owner=None):
         self.callbacks.pop(event, None)
 
 

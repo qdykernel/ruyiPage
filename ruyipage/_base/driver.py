@@ -378,7 +378,8 @@ class BrowserBiDiDriver(object):
                 context_id=_ctx, elapsed_ms=_elapsed)
         return result.get("result", {})
 
-    def set_callback(self, event, callback, context=None, immediate=False):
+    def set_callback(self, event, callback, context=None, immediate=False,
+                     owner=None):
         """注册事件回调
 
         Args:
@@ -386,8 +387,12 @@ class BrowserBiDiDriver(object):
             callback: 回调函数，接收 params 字典
             context: 可选，限定只接收特定 context 的事件
             immediate: 是否在短生命周期线程中立即执行（用于关键事件如 alert）
+            owner: 订阅方标识。同一个 (event, context) 下每个 owner 各占一个槽位，
+                因此 page.listen 与 page.capture、浏览器级代理认证与
+                page.intercept 可以同时订阅同一个事件而不互相覆盖。
+                省略时落在共享的 ``None`` 槽位（历史行为）。
         """
-        key = (event, context)
+        key = (event, context, owner)
         with self._handlers_lock:
             handlers = (
                 self._immediate_event_handlers if immediate else self._event_handlers
@@ -399,9 +404,10 @@ class BrowserBiDiDriver(object):
 
         # 异步模式下同步路由到异步桥
 
-    def remove_callback(self, event, context=None, immediate=False):
-        """移除事件回调"""
-        self.set_callback(event, None, context, immediate)
+    def remove_callback(self, event, context=None, immediate=False,
+                        owner=None):
+        """移除事件回调（必须与注册时的 owner 一致）"""
+        self.set_callback(event, None, context, immediate, owner)
 
     def _run_in_greenlet(self, method, params, timeout):
         """在 greenlet 异步上下文中发送命令并等待响应
@@ -589,7 +595,7 @@ class BrowserBiDiDriver(object):
                         handlers_to_check = list(self._immediate_event_handlers.items())
 
                     for key, handler in handlers_to_check:
-                        evt, ctx = key
+                        evt, ctx, _owner = key
                         if evt == event_method and (
                             ctx is None or ctx == event_context
                         ):
@@ -697,7 +703,7 @@ class BrowserBiDiDriver(object):
                 handlers_to_check = list(self._event_handlers.items())
 
             for key, handler in handlers_to_check:
-                evt, ctx = key
+                evt, ctx, _owner = key
                 if evt == event_method and (ctx is None or ctx == event_context):
                     try:
                         handler(event_params)
@@ -778,18 +784,27 @@ class ContextDriver(object):
 
         return self._browser_driver.run(method, params, timeout)
 
-    def set_callback(self, event, callback, immediate=False):
-        """注册限定于当前 context 的事件回调"""
-        self._browser_driver.set_callback(event, callback, self.context_id, immediate)
+    def set_callback(self, event, callback, immediate=False, owner=None):
+        """注册限定于当前 context 的事件回调
 
-    def set_global_callback(self, event, callback, immediate=False):
+        Args:
+            owner: 订阅方标识，见 ``BrowserBiDiDriver.set_callback``。注册与
+                注销必须用同一个 owner。
+        """
+        self._browser_driver.set_callback(
+            event, callback, self.context_id, immediate, owner
+        )
+
+    def set_global_callback(self, event, callback, immediate=False, owner=None):
         """注册全局事件回调（不限 context）"""
-        self._browser_driver.set_callback(event, callback, None, immediate)
+        self._browser_driver.set_callback(event, callback, None, immediate, owner)
 
-    def remove_global_callback(self, event, immediate=False):
+    def remove_global_callback(self, event, immediate=False, owner=None):
         """移除全局事件回调（不限 context）。"""
-        self._browser_driver.remove_callback(event, None, immediate)
+        self._browser_driver.remove_callback(event, None, immediate, owner)
 
-    def remove_callback(self, event, immediate=False):
+    def remove_callback(self, event, immediate=False, owner=None):
         """移除当前 context 的事件回调"""
-        self._browser_driver.remove_callback(event, self.context_id, immediate)
+        self._browser_driver.remove_callback(
+            event, self.context_id, immediate, owner
+        )

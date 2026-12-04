@@ -212,10 +212,12 @@ class DownloadsManager(object):
         browser_driver.set_callback(
             "browsingContext.downloadWillBegin",
             self._on_download_will_begin,
+            owner="downloads",
         )
         browser_driver.set_callback(
             "browsingContext.downloadEnd",
             self._on_download_end,
+            owner="downloads",
         )
         self._context_filter = context_filter
         self._listening = True
@@ -245,9 +247,11 @@ class DownloadsManager(object):
         try:
             browser_driver.remove_callback(
                 "browsingContext.downloadWillBegin",
+                owner="downloads",
             )
             browser_driver.remove_callback(
                 "browsingContext.downloadEnd",
+                owner="downloads",
             )
         except Exception:
             pass

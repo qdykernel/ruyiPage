@@ -75,7 +75,9 @@ class ConsoleListener(object):
 
         # log.entryAdded 是全局事件，context 信息在 source.context。
         # 因此这里使用全局回调，再在 _on_entry 中按当前页面 context 过滤。
-        self._owner._driver.set_global_callback("log.entryAdded", self._on_entry)
+        self._owner._driver.set_global_callback(
+            "log.entryAdded", self._on_entry, owner="console"
+        )
         self._listening = True
         return self
 
@@ -95,7 +97,9 @@ class ConsoleListener(object):
                 pass
             self._subscription_id = None
 
-        self._owner._driver.set_global_callback("log.entryAdded", None)
+        self._owner._driver.set_global_callback(
+            "log.entryAdded", None, owner="console"
+        )
         return self
 
     def wait(self, level=None, text=None, timeout=10):

@@ -36,8 +36,12 @@ class RealmTracker:
             self._sub_id = r.get('subscription')
         except Exception as e:
             logger.debug("订阅 realm 事件失败: %s", e)
-        self._owner._driver.set_global_callback('script.realmCreated', self._on_created)
-        self._owner._driver.set_global_callback('script.realmDestroyed', self._on_destroyed)
+        self._owner._driver.set_global_callback(
+            'script.realmCreated', self._on_created, owner='realm_tracker'
+        )
+        self._owner._driver.set_global_callback(
+            'script.realmDestroyed', self._on_destroyed, owner='realm_tracker'
+        )
         # 初始化当前 realms
         try:
             result = bidi_script.get_realms(drv, context=self._owner._context_id)
@@ -48,8 +52,12 @@ class RealmTracker:
         return self
 
     def stop(self):
-        self._owner._driver.set_global_callback('script.realmCreated', None)
-        self._owner._driver.set_global_callback('script.realmDestroyed', None)
+        self._owner._driver.set_global_callback(
+            'script.realmCreated', None, owner='realm_tracker'
+        )
+        self._owner._driver.set_global_callback(
+            'script.realmDestroyed', None, owner='realm_tracker'
+        )
         if self._sub_id:
             try:
                 bidi_session.unsubscribe(self._owner._driver._browser_driver,

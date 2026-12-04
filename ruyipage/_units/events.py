@@ -140,7 +140,9 @@ class EventTracker(object):
             return False
 
         for event in self._events:
-            self._owner._driver.set_global_callback(event, self._make_handler(event))
+            self._owner._driver.set_global_callback(
+                event, self._make_handler(event), owner="events"
+            )
 
         self._listening = True
         return True
@@ -149,7 +151,12 @@ class EventTracker(object):
         """停止监听并清理。"""
         for event in self._events:
             try:
-                self._owner._driver.remove_callback(event)
+                # start() registers a global (context-less) callback, so the
+                # matching teardown is remove_global_callback: remove_callback
+                # targets (event, context_id) and left the handler attached.
+                self._owner._driver.remove_global_callback(
+                    event, owner="events"
+                )
             except Exception:
                 pass
 

@@ -385,8 +385,12 @@ class Listener(object):
 
         # 注册回调
         driver = self._owner._driver
-        driver.set_callback('network.responseCompleted', self._on_response)
-        driver.set_callback('network.fetchError', self._on_fetch_error)
+        driver.set_callback(
+            'network.responseCompleted', self._on_response, owner='listen'
+        )
+        driver.set_callback(
+            'network.fetchError', self._on_fetch_error, owner='listen'
+        )
 
         self._listening = True
         logger.debug('开始监听网络事件')
@@ -420,8 +424,8 @@ class Listener(object):
 
         # 移除回调
         driver = self._owner._driver
-        driver.remove_callback('network.responseCompleted')
-        driver.remove_callback('network.fetchError')
+        driver.remove_callback('network.responseCompleted', owner='listen')
+        driver.remove_callback('network.fetchError', owner='listen')
 
         if self._response_collector:
             for packet in self.steps:

@@ -118,11 +118,14 @@ class ContextEventAdapter:
             'browsingContext.load',
         ])
         self._driver.set_callback(
-            'browsingContext.contextCreated', self._on_created)
+            'browsingContext.contextCreated', self._on_created,
+            owner='context_registry')
         self._driver.set_callback(
-            'browsingContext.contextDestroyed', self._on_destroyed)
+            'browsingContext.contextDestroyed', self._on_destroyed,
+            owner='context_registry')
         self._driver.set_callback(
-            'browsingContext.navigationStarted', self._on_nav)
+            'browsingContext.navigationStarted', self._on_nav,
+            owner='context_registry')
         self._subscribed = True
 
     def stop(self):
@@ -131,7 +134,7 @@ class ContextEventAdapter:
         for evt in ('browsingContext.contextCreated',
                     'browsingContext.contextDestroyed',
                     'browsingContext.navigationStarted'):
-            self._driver.remove_callback(evt)
+            self._driver.remove_callback(evt, owner='context_registry')
         self._subscribed = False
 
     def _on_created(self, params):

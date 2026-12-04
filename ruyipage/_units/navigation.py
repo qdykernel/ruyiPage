@@ -171,7 +171,9 @@ class NavigationTracker(object):
             return False
 
         for event in self._events:
-            self._owner._driver.set_callback(event, self._make_handler(event))
+            self._owner._driver.set_callback(
+                event, self._make_handler(event), owner="navigation"
+            )
 
         self._listening = True
         return True
@@ -188,7 +190,9 @@ class NavigationTracker(object):
         """
         for event in self._events:
             try:
-                self._owner._driver.remove_callback(event)
+                self._owner._driver.remove_callback(
+                    event, owner="navigation"
+                )
             except Exception:
                 pass
 

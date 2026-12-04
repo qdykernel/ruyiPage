@@ -75,7 +75,6 @@ class PageScroller(object):
         """滚动到页面中部"""
         target_y = int(self._owner.rect.page_size[1] / 2)
         return self.to_location(0, target_y)
-        return self._owner
 
     def to_rightmost(self):
         """滚动到最右侧"""

@@ -19,15 +19,20 @@ from .._bidi import script as bidi_script
 from .._functions.bidi_values import parse_value, make_shared_ref
 from .._functions.element_snapshot import PAGE_SNAPSHOT_JS
 from .._functions.locator import parse_locator
+from .._functions.settings import Settings
+from .._functions.sleep import sleep as _sleep
+from .._bidi.input_ import build_human_click_actions
+from ..errors import ElementNotFoundError, JavaScriptError, WaitTimeoutError, BiDiError
 
 # ``function foo(...)`` opens a statement; ``function (...)`` and
 # ``async function (...)`` are expressions that can be passed straight
 # through to BiDi as the function declaration.
 _NAMED_FUNCTION_DECL = re.compile(r"^(?:async\s+)?function\s+[A-Za-z_$]")
-from .._functions.settings import Settings
-from .._functions.sleep import sleep as _sleep
-from .._bidi.input_ import build_human_click_actions
-from ..errors import ElementNotFoundError, JavaScriptError, WaitTimeoutError, BiDiError
+# A ``return`` in statement position (start of any line) means the script is a
+# function body, not an expression. Matching only the very first character
+# missed every multi-statement body and sent it to script.evaluate, which
+# rejects it with "SyntaxError: return not in function".
+_TOP_LEVEL_RETURN = re.compile(r"^[ \t]*return\b", re.MULTILINE)
 
 logger = logging.getLogger("ruyipage")
 
@@ -52,6 +57,8 @@ if TYPE_CHECKING:
     from .._units.prefs import PrefsManager
     from .._units.realm_tracker import RealmTracker
     from .._units.config_manager import ConfigManager
+    from .._units.debugger import Debugger
+    from .._units.tracer import Tracer
     from .._units.waiter import PageWaiter
     from .._units.rect import TabRect
     from .._units.states import PageStates
@@ -4311,7 +4318,7 @@ class FirefoxBase(BasePage):
         # BiDi 标准 innerText locator 默认是 full match
         # 我们需要 partial match 作为默认行为
         # 通过 JS 实现 partial text match
-        match_type = bidi_locator.pop("matchType", None)
+        bidi_locator.pop("matchType", None)
 
         params = {
             "context": self._context_id,
@@ -4567,8 +4574,15 @@ class FirefoxBase(BasePage):
 
         Detection rules (when ``as_expr is None``):
           1. If ``args`` are provided -> callFunction (always)
-          2. If script starts with ``return `` -> wrap in function body, callFunction
-          3. Otherwise -> evaluate as expression
+          2. If the script opens with ``(`` or ``function`` -> expression
+             (a function expression or a self-invoking IIFE)
+          3. If any line starts with ``return`` -> function body, callFunction
+          4. Otherwise -> evaluate as expression
+
+        Rule 3 matches a ``return`` at the start of *any* line, not just at the
+        very start of the script: a multi-statement body such as
+        ``"const x = 1;\nreturn x;"`` is a function body too, and sending it to
+        ``script.evaluate`` fails with "return not in function".
         """
         script = script.strip()
 
@@ -4578,8 +4592,16 @@ class FirefoxBase(BasePage):
         elif args:
             # args provided -> must use callFunction
             use_expr = False
-        elif script.startswith("return "):
-            # has 'return' keyword -> needs function wrapper
+        elif script.startswith("(") or script.startswith("function"):
+            # Already a complete expression. Either a function expression that
+            # callFunction could consume as-is, or a self-invoking IIFE whose
+            # value is the *result*, not a function - and callFunction would
+            # then try to .apply() that result ("(intermediate value)().apply
+            # is not a function"). Telling the two apart needs a real JS
+            # parser, so both stay on the evaluate path, as they always have.
+            use_expr = True
+        elif _TOP_LEVEL_RETURN.search(script):
+            # a statement-position 'return' in a bare body -> function wrapper
             use_expr = False
         else:
             # simple expression (no return, no function keyword, no args)
@@ -5252,12 +5274,14 @@ class FirefoxBase(BasePage):
             on_opened,
             context=self.tab_id,
             immediate=True,
+            owner="prompt_handler",
         )
         self._driver._browser_driver.set_callback(
             "browsingContext.userPromptClosed",
             on_closed,
             context=self.tab_id,
             immediate=True,
+            owner="prompt_handler",
         )
         sub = bidi_session.subscribe(
             self._driver._browser_driver,
@@ -5284,11 +5308,13 @@ class FirefoxBase(BasePage):
                 "browsingContext.userPromptOpened",
                 context=self.tab_id,
                 immediate=True,
+                owner="prompt_handler",
             )
             self._driver._browser_driver.remove_callback(
                 "browsingContext.userPromptClosed",
                 context=self.tab_id,
                 immediate=True,
+                owner="prompt_handler",
             )
         except Exception:
             pass
@@ -5304,7 +5330,6 @@ class FirefoxBase(BasePage):
         """
         end = time.time() + timeout
         initial_opened = self.get_last_prompt_opened()
-        initial_closed = self.get_last_prompt_closed()
 
         while time.time() < end:
             # 优先读取事件缓存。某些实现里 userPromptOpened 事件比 getTree.userPrompt
@@ -5452,12 +5477,14 @@ class FirefoxBase(BasePage):
             on_opened,
             context=self.tab_id,
             immediate=True,
+            owner="prompt_login",
         )
         self._driver._browser_driver.set_callback(
             "browsingContext.userPromptClosed",
             on_closed,
             context=self.tab_id,
             immediate=True,
+            owner="prompt_login",
         )
         sub = bidi_session.subscribe(
             self._driver._browser_driver,
@@ -5484,11 +5511,13 @@ class FirefoxBase(BasePage):
                     "browsingContext.userPromptOpened",
                     context=self.tab_id,
                     immediate=True,
+                    owner="prompt_login",
                 )
                 self._driver._browser_driver.remove_callback(
                     "browsingContext.userPromptClosed",
                     context=self.tab_id,
                     immediate=True,
+                    owner="prompt_login",
                 )
             except Exception:
                 pass

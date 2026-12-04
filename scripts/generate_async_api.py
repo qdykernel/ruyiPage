@@ -252,6 +252,20 @@ def generate_method(name, method, parent_class_name):
     return "\n".join(lines)
 
 
+def shadowed_by_method(cls, name):
+    """同步类上是否已经有一个真方法 ``get_<name>()``。
+
+    ``cookies`` 就是这种情况：同步属性本身只是 ``return self.get_cookies()``，
+    而同步类另有 ``get_cookies(all_info=False)``。两边都生成 ``get_cookies``
+    会在同一个类里定义两次，后生成的真方法静默胜出，属性版本成了死代码。
+    保留方法版本（它多一个 ``all_info`` 参数，严格更强），跳过属性版本。
+    """
+    raw = inspect.getattr_static(cls, "get_" + name, None)
+    if raw is None or isinstance(raw, property):
+        return False
+    return callable(raw) or isinstance(raw, (staticmethod, classmethod))
+
+
 def generate_property_getter(name):
     """为 I/O 属性生成 async get_xxx() 方法"""
     return (
@@ -324,7 +338,7 @@ def generate_class(cls, class_name, base_class, mixin_class=None,
 
     # I/O 属性 → async get_xxx()
     for name in sorted(all_io):
-        if hasattr(cls, name):
+        if hasattr(cls, name) and not shadowed_by_method(cls, name):
             lines.append(generate_property_getter(name))
             lines.append("")
 
@@ -343,7 +357,7 @@ def generate_class(cls, class_name, base_class, mixin_class=None,
         if name in all_known:
             continue
         raw = inspect.getattr_static(cls, name, None)
-        if isinstance(raw, property):
+        if isinstance(raw, property) and not shadowed_by_method(cls, name):
             lines.append(generate_property_getter(name))
             lines.append("")
 
@@ -581,7 +595,7 @@ from ._overrides import AsyncFirefoxBaseMixin, AsyncFirefoxElementMixin
                     "        _r = await greenlet_spawn(lambda: self._sync.{name})\n"
                     "        return AsyncFirefoxTab(_r) if _r else _r".format(name=name)
                 )
-            else:
+            elif not shadowed_by_method(FirefoxPage, name):
                 # tab_ids, tabs_count 等 I/O 属性
                 page_extra.append(generate_property_getter(name))
             continue
@@ -641,7 +655,8 @@ from ._overrides import AsyncFirefoxBaseMixin, AsyncFirefoxElementMixin
             continue
         if isinstance(attr, property):
             # Frame 特有属性（parent, is_cross_origin）
-            frame_extra.append(generate_property_getter(name))
+            if not shadowed_by_method(FirefoxFrame, name):
+                frame_extra.append(generate_property_getter(name))
             continue
         if callable(attr):
             method_code = generate_method(name, attr, "FirefoxFrame")

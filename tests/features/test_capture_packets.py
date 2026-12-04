@@ -63,10 +63,10 @@ def test_capture_start_falls_back_to_global_subscription(
             self._browser_driver = object()
             self.callbacks = []
 
-        def set_callback(self, event, callback):
+        def set_callback(self, event, callback, immediate=False, owner=None):
             self.callbacks.append((event, callback))
 
-        def remove_callback(self, event):
+        def remove_callback(self, event, immediate=False, owner=None):
             pass
 
     class Owner:
@@ -145,10 +145,10 @@ def test_capture_global_fallback_collects_bodies(monkeypatch):
             self._browser_driver = object()
             self.callbacks = {}
 
-        def set_callback(self, event, callback):
+        def set_callback(self, event, callback, immediate=False, owner=None):
             self.callbacks[event] = callback
 
-        def remove_callback(self, event):
+        def remove_callback(self, event, immediate=False, owner=None):
             self.callbacks.pop(event, None)
 
     class Owner:
@@ -382,12 +382,12 @@ def test_capture_start_rolls_back_after_callback_registration_failure(monkeypatc
             self.registered = []
             self.removed = []
 
-        def set_callback(self, event, callback):
+        def set_callback(self, event, callback, immediate=False, owner=None):
             if len(self.registered) == 1:
                 raise RuntimeError("callback registration failed")
             self.registered.append(event)
 
-        def remove_callback(self, event):
+        def remove_callback(self, event, immediate=False, owner=None):
             self.removed.append(event)
 
     class Owner:
@@ -428,10 +428,10 @@ def test_capture_stop_uses_driver_that_registered_callbacks(monkeypatch):
             self._browser_driver = object()
             self.callbacks = {}
 
-        def set_callback(self, event, callback):
+        def set_callback(self, event, callback, immediate=False, owner=None):
             self.callbacks[event] = callback
 
-        def remove_callback(self, event):
+        def remove_callback(self, event, immediate=False, owner=None):
             self.callbacks.pop(event, None)
 
     class Owner:

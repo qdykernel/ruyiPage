@@ -46,7 +46,6 @@ BiDi 协议提供三个拦截阶段，分别用于不同场景：
 import base64
 import time
 import threading
-import threading
 from queue import Queue, Empty
 from typing import Dict, Optional, List, Union
 
@@ -1197,11 +1196,19 @@ class Interceptor(object):
 
         drv = self._owner._driver
         if "beforeRequestSent" in phases:
-            drv.set_global_callback("network.beforeRequestSent", self._on_intercept)
+            drv.set_global_callback(
+                "network.beforeRequestSent", self._on_intercept,
+                owner="intercept",
+            )
         if "responseStarted" in phases:
-            drv.set_global_callback("network.responseStarted", self._on_response_intercept)
+            drv.set_global_callback(
+                "network.responseStarted", self._on_response_intercept,
+                owner="intercept",
+            )
         if "authRequired" in phases:
-            drv.set_global_callback("network.authRequired", self._on_auth)
+            drv.set_global_callback(
+                "network.authRequired", self._on_auth, owner="intercept"
+            )
 
         self._active = True
         return self
@@ -1352,7 +1359,7 @@ class Interceptor(object):
             "network.responseStarted",
             "network.authRequired",
         ):
-            drv.remove_global_callback(ev)
+            drv.remove_global_callback(ev, owner="intercept")
 
         return self
 
