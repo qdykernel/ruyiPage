@@ -4574,12 +4574,14 @@ class FirefoxBase(BasePage):
 
         Detection rules (when ``as_expr is None``):
           1. If ``args`` are provided -> callFunction (always)
-          2. If the script opens with ``(`` or ``function`` -> expression
+          2. If it opens with a *named* ``function foo(...)`` declaration ->
+             function body, callFunction (a declaration is a statement)
+          3. If it opens with ``(`` or anonymous ``function (`` -> expression
              (a function expression or a self-invoking IIFE)
-          3. If any line starts with ``return`` -> function body, callFunction
-          4. Otherwise -> evaluate as expression
+          4. If any line starts with ``return`` -> function body, callFunction
+          5. Otherwise -> evaluate as expression
 
-        Rule 3 matches a ``return`` at the start of *any* line, not just at the
+        Rule 4 matches a ``return`` at the start of *any* line, not just at the
         very start of the script: a multi-statement body such as
         ``"const x = 1;\nreturn x;"`` is a function body too, and sending it to
         ``script.evaluate`` fails with "return not in function".
@@ -4592,13 +4594,18 @@ class FirefoxBase(BasePage):
         elif args:
             # args provided -> must use callFunction
             use_expr = False
+        elif _NAMED_FUNCTION_DECL.match(script):
+            # ``function foo(...)`` is a *declaration*, i.e. a statement, so
+            # the script is a function body that merely opens with a helper.
+            # It has to be wrapped and called, not evaluated.
+            use_expr = False
         elif script.startswith("(") or script.startswith("function"):
-            # Already a complete expression. Either a function expression that
-            # callFunction could consume as-is, or a self-invoking IIFE whose
-            # value is the *result*, not a function - and callFunction would
-            # then try to .apply() that result ("(intermediate value)().apply
-            # is not a function"). Telling the two apart needs a real JS
-            # parser, so both stay on the evaluate path, as they always have.
+            # Already a complete expression: an anonymous function expression,
+            # or a self-invoking IIFE whose value is the *result*, not a
+            # function - callFunction would try to .apply() that result
+            # ("(intermediate value)().apply is not a function"). Telling an
+            # IIFE from a bare arrow function needs a real JS parser, so both
+            # stay on the evaluate path, as they always have.
             use_expr = True
         elif _TOP_LEVEL_RETURN.search(script):
             # a statement-position 'return' in a bare body -> function wrapper

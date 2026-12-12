@@ -236,9 +236,43 @@ def test_multiline_function_expression_stays_on_evaluate():
     assert recorder.methods == ["script.evaluate"]
 
 
-def test_named_function_declaration_stays_on_evaluate():
+def test_named_function_declaration_is_treated_as_a_body():
+    """``function foo(){}`` 是声明（语句），所以整段是函数体，必须包装后调用。
+
+    回归背景：诊断脚本常写成「先定义 helper，再计算，最后 return」。这种脚本以
+    ``function`` 开头，但它不是表达式 —— 发给 script.evaluate 会直接报
+    "SyntaxError: return not in function"。
+    """
     page, recorder = _bare_page()
     page.run_js("function helper() {\n    return 1;\n}")
+    assert recorder.methods == ["script.callFunction"]
+
+
+def test_helper_declaration_then_toplevel_return_is_called():
+    page, recorder = _bare_page()
+    page.run_js(
+        "function fnv(b) {\n"
+        "    return b.length;\n"
+        "}\n"
+        "const d = [1, 2, 3];\n"
+        "return {hash: fnv(d)};"
+    )
+    assert recorder.methods == ["script.callFunction"]
+    decl = recorder.calls[0][1]["functionDeclaration"]
+    assert decl.startswith("function(){")
+    assert "fnv" in decl
+
+
+def test_async_named_declaration_is_also_a_body():
+    page, recorder = _bare_page()
+    page.run_js("async function go() {\n    return 1;\n}\nreturn go();")
+    assert recorder.methods == ["script.callFunction"]
+
+
+def test_anonymous_function_expression_stays_on_evaluate():
+    """匿名函数表达式本身就是表达式，保持历史行为。"""
+    page, recorder = _bare_page()
+    page.run_js("function () {\n    return 1;\n}")
     assert recorder.methods == ["script.evaluate"]
 
 
