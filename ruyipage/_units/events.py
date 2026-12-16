@@ -40,6 +40,8 @@ class BidiEvent(object):
         self.navigation = self.params.get("navigation")
         self.timestamp = self.params.get("timestamp")
         self.url = self.params.get("url")
+        # browsingContext.contextCreated / contextDestroyed 的顶层 context 才有
+        self.title = self.params.get("title")
         self.request = self.params.get("request")
         self.response = self.params.get("response")
         self.is_blocked = self.params.get("isBlocked")

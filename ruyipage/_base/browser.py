@@ -27,7 +27,13 @@ from .._bidi import network as bidi_network
 from .._bidi import session as bidi_session
 from .._bidi import browsing_context as bidi_context
 from .._bidi import script as bidi_script
-from ..errors import BiDiError, BrowserConnectError, BrowserLaunchError
+from ..errors import (
+    BiDiError,
+    BrowserConnectError,
+    BrowserLaunchError,
+    ContextLostError,
+    PageDisconnectedError,
+)
 
 logger = logging.getLogger("ruyipage")
 
@@ -123,8 +129,28 @@ def _is_valid_context_id(context_id):
     return isinstance(context_id, str) and bool(context_id)
 
 
+def _tree_titles(contexts):
+    """取出 getTree 结果里自带的顶层 title（2026-12 起的 W3C 字段）。
+
+    浏览器还没实现这个字段时返回空字典，调用方退回逐个 tab 执行 JS。
+    """
+    if not isinstance(contexts, (list, tuple)):
+        return {}
+    return {
+        c.get("context"): c["title"]
+        for c in contexts
+        if isinstance(c, dict) and isinstance(c.get("title"), str)
+    }
+
+
+def _host_is_local(host):
+    """host 是否指向本机（空值不算，调用方自己决定默认）。"""
+    host = (host or "").strip().strip("[]").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
 def _connect_timeout_for_host(host, default=2.0):
-    return 0.1 if host in ("127.0.0.1", "localhost", "::1") else default
+    return 0.1 if _host_is_local(host) else default
 
 
 def _probe_bidi_address(address, timeout=1.0, keep_driver=False):
@@ -249,6 +275,7 @@ def _probe_bidi_address(address, timeout=1.0, keep_driver=False):
                     "url": c.get("url", ""),
                     "user_context": c.get("userContext", "default"),
                     "original_opener": c.get("originalOpener", None),
+                    "title": c.get("title"),
                 }
                 for c in contexts
             ],
@@ -633,6 +660,8 @@ class Firefox(object):
     _lock = threading.Lock()
     _launch_lock = threading.Lock()
     _RESERVED_PORTS = set()
+    # 用户显式指定过的 Marionette 端口，供自动分配避开；不随实例退出而清理
+    _EXPLICIT_MARIONETTE_PORTS = set()
 
     # 启动宽限期：retry 预算耗尽后，只要 Firefox 进程还活着就再等一会。
     # 并发启动多个实例时 Windows 冷启动明显变慢，不给宽限就会把正常实例
@@ -643,6 +672,9 @@ class Firefox(object):
     # 实例状态的类级默认值：清理路径（quit / atexit / 强杀）必须在任何构造
     # 阶段都能安全调用，包括 __init__ 中途失败或通过 __new__ 建出的实例。
     _reserved_port = None
+    _reserved_marionette_port = None
+    # Marionette 端口是自动分配的（可在重启时换）还是用户显式指定的（必须照用）
+    _marionette_port_is_auto = False
     _browser_pid = None
     _session_ownership_verified = False
     _grace_spent = 0.0
@@ -704,6 +736,7 @@ class Firefox(object):
             self._context_nav_locks = {}
             self._context_nav_locks_lock = threading.Lock()
             self._reserved_port = None
+            self._reserved_marionette_port = None
             self._auto_profile = None  # 自动创建的临时 profile
             # 是否已通过 moz:profile 确认连上的就是自己启动的 Firefox。
             # 未确认前不许对它发 browser.close。
@@ -789,13 +822,95 @@ class Firefox(object):
         self._reserved_port = port
 
     def _release_reserved_port(self, port=None):
-        """释放进程内保留的调试端口。"""
+        """释放进程内保留的调试端口。
+
+        不带参数表示「本实例用完了」，连同自动分配的 Marionette 端口一起释放。
+        """
+        if port is None:
+            self._release_reserved_marionette_port()
         port = self._reserved_port if port is None else port
         if port is None:
             return
         self._RESERVED_PORTS.discard(port)
         if self._reserved_port == port:
             self._reserved_port = None
+
+    def _reserve_marionette_port(self, port):
+        """登记自动分配到的 Marionette 端口（会随实例退出而释放）。"""
+        if port is None:
+            return
+        self._RESERVED_PORTS.add(port)
+        self._reserved_marionette_port = port
+
+    def _note_explicit_marionette_port(self, port):
+        """记下用户显式指定的 Marionette 端口。
+
+        不进 ``_RESERVED_PORTS``（那里没有引用计数，共用同一端口时会被先退出的
+        实例释放掉），只用于让自动分配避开它。进程级累积，不再删除。
+        """
+        if port is None:
+            return
+        self._EXPLICIT_MARIONETTE_PORTS.add(port)
+        self._release_reserved_marionette_port()
+
+    def _release_reserved_marionette_port(self):
+        port = self._reserved_marionette_port
+        if port is None:
+            return
+        self._RESERVED_PORTS.discard(port)
+        self._reserved_marionette_port = None
+
+    def _assign_marionette_port(self):
+        """给本实例挑一个独立的 Marionette 端口。
+
+        Firefox 固定监听 ``marionette.port``（默认 2828），多个实例前后脚启动时
+        会抢同一个端口；抢不到的那个浏览器自己走 AsyncShutdown 退出，表现为
+        BiDi 连接随机断开。没有 ``--marionette-port`` 命令行开关，只能写 pref。
+
+        调用方必须持有 ``_launch_lock``，并在写 profile 之前调用。
+
+        只有自动分配到的端口会登记进 ``_RESERVED_PORTS``：那是个没有引用计数的
+        类级集合，把用户显式指定、可能被多个实例共用的端口放进去，先退出的实例
+        会把别人还在用的端口一并释放掉。
+        """
+        opts = self._options
+        if not opts.marionette_enabled:
+            return
+
+        # 避开本实例的调试端口，以及任何实例显式指定过的 Marionette 端口。
+        # 这些端口都不登记进 _RESERVED_PORTS：那是个没有引用计数的类级集合，
+        # 本实例退出时的 discard 会把别的实例仍在用的同一端口一起释放掉。
+        exclude = (opts.port,) + tuple(self._EXPLICIT_MARIONETTE_PORTS)
+
+        # 直接写 pref 的也要认：那是 Firefox 真正会用的端口，options 要跟它对齐，
+        # 否则 ConfigManager 这些客户端会连到另一个端口上。
+        pinned = opts.preferences.get("marionette.port")
+        if pinned is not None:
+            try:
+                pinned = int(pinned)
+            except (TypeError, ValueError):
+                logger.warning("marionette.port pref 不是整数，忽略: %r", pinned)
+            else:
+                opts._set_marionette_port_for_launch(pinned)
+                self._note_explicit_marionette_port(pinned)
+                return
+
+        if opts.marionette_port is not None and not self._marionette_port_is_auto:
+            self._note_explicit_marionette_port(opts.marionette_port)
+            return
+
+        # 重启换端口：旧端口上可能还挂着没退干净的旧进程（和调试端口同理）。
+        self._release_reserved_marionette_port()
+        try:
+            port = self._find_free_port(exclude=exclude)
+        except BrowserLaunchError as e:
+            # 挑不到就退回 Firefox 默认值：顶多恢复成老的竞态，不该挡住启动。
+            logger.warning("分配 Marionette 端口失败，沿用默认 2828: %s", e)
+            return
+        opts._set_marionette_port_for_launch(port)
+        self._marionette_port_is_auto = True
+        self._reserve_marionette_port(port)
+        logger.debug("Marionette 端口: %s", port)
 
     def _terminate_owned_process_tree(self, timeout=5):
         """终止本实例自己启动的整棵 Firefox 进程树。
@@ -982,6 +1097,23 @@ class Firefox(object):
             return True
         return bool(self._session_ownership_verified)
 
+    @property
+    def is_local(self):
+        """浏览器是否和当前 Python 进程在同一台机器上。
+
+        按 BiDi 连接地址判断。地址异常时按本机处理：ruyiPage 默认在本机启动浏览器。
+
+        Returns:
+            bool: ``True`` 表示本机，``False`` 表示连的是远程浏览器。
+
+        适用场景：
+            - 决定文件路径要不要按本机规则补全（上传、文件选择框）
+        """
+        address = self._address
+        if not isinstance(address, str) or ":" not in address:
+            return True
+        return _host_is_local(address.rsplit(":", 1)[0])
+
     def _owns_launched_process(self):
         """本实例是否有一个自己拉起来、且仍存活的 Firefox 进程。"""
         if self._options.is_existing_only:
@@ -1085,6 +1217,34 @@ class Firefox(object):
             logger.warning("获取窗口信息失败: %s", e)
             return []
 
+    def _tab_title_for_match(self, tab, ctx_id, tree_titles):
+        """取标签页标题用于匹配；读不到返回 None。
+
+        优先用 ``getTree`` 自带的 title（2026-12 起的 W3C 字段），省掉逐个 tab
+        执行 JS。退回执行 JS 时，卡住或已崩溃的标签页不应该让整次查找失败——
+        但浏览器整体断开是调用方必须知道的，照旧抛出。
+        """
+        title = tree_titles.get(ctx_id)
+        if title is not None:
+            return title
+        try:
+            return tab.title
+        except (PageDisconnectedError, ContextLostError):
+            raise
+        except Exception as e:
+            logger.warning("读取标签页标题失败，跳过 %s: %s", ctx_id, e)
+            return None
+
+    def _tab_url_for_match(self, tab, ctx_id):
+        """取标签页 URL 用于匹配；读不到返回 None（浏览器断开照旧抛出）。"""
+        try:
+            return tab.url
+        except (PageDisconnectedError, ContextLostError):
+            raise
+        except Exception as e:
+            logger.warning("读取标签页 URL 失败，跳过 %s: %s", ctx_id, e)
+            return None
+
     def get_tab(self, id_or_num=None, title=None, url=None):
         """获取标签页
 
@@ -1096,7 +1256,7 @@ class Firefox(object):
         Returns:
             FirefoxTab
         """
-        self._refresh_tabs()
+        contexts = self._refresh_tabs()
 
         if isinstance(id_or_num, int):
             if id_or_num > 0:
@@ -1113,12 +1273,18 @@ class Firefox(object):
             return None
 
         if title or url:
+            titles = _tree_titles(contexts) if title else {}
             for ctx_id in self._context_ids:
                 tab = self._get_or_create_tab(ctx_id)
-                if title and title in tab.title:
-                    return tab
-                if url and url in tab.url:
-                    return tab
+                # 历史语义：title 和 url 同时给时命中任意一个即返回
+                if title:
+                    tab_title = self._tab_title_for_match(tab, ctx_id, titles)
+                    if tab_title is not None and title in tab_title:
+                        return tab
+                if url:
+                    tab_url = self._tab_url_for_match(tab, ctx_id)
+                    if tab_url is not None and url in tab_url:
+                        return tab
             return None
 
         # 默认返回第一个
@@ -1136,14 +1302,20 @@ class Firefox(object):
         Returns:
             列表
         """
-        self._refresh_tabs()
+        contexts = self._refresh_tabs()
+        titles = _tree_titles(contexts) if title else {}
         result = []
         for ctx_id in self._context_ids:
             tab = self._get_or_create_tab(ctx_id)
-            if title and title not in tab.title:
-                continue
-            if url and url not in tab.url:
-                continue
+            # 历史语义：title 和 url 同时给时必须都命中
+            if title:
+                tab_title = self._tab_title_for_match(tab, ctx_id, titles)
+                if tab_title is None or title not in tab_title:
+                    continue
+            if url:
+                tab_url = self._tab_url_for_match(tab, ctx_id)
+                if tab_url is None or url not in tab_url:
+                    continue
             result.append(tab)
         return result
 
@@ -1990,6 +2162,9 @@ class Firefox(object):
         # 如果配置了 per-tab 代理池，这里生成 session fpfile，避免修改用户原始 fpfile。
         opts.prepare_runtime_files()
 
+        # 每个实例一个 Marionette 端口，必须赶在写 profile 之前定下来
+        self._assign_marionette_port()
+
         # 写入首选项
         opts.write_prefs_to_profile()
 
@@ -2346,7 +2521,12 @@ class Firefox(object):
             logger.debug("设置下载行为失败 (可能不支持): %s", e)
 
     def _refresh_tabs(self):
-        """刷新标签页列表"""
+        """刷新标签页列表
+
+        Returns:
+            list[dict]: 本次 ``browsingContext.getTree`` 返回的顶层 context
+            信息；失败时为空列表。
+        """
         try:
             result = bidi_context.get_tree(self._driver, max_depth=0)
             contexts = result.get("contexts", [])
@@ -2356,8 +2536,10 @@ class Firefox(object):
                     for c in contexts
                     if _is_valid_context_id(c.get("context"))
                 ]
+            return contexts
         except Exception as e:
             logger.warning("刷新标签页列表失败: %s", e)
+            return []
 
     def _on_context_created(self, params):
         """处理新 context 创建事件"""
@@ -2423,8 +2605,14 @@ class Firefox(object):
             logger.debug("XPath picker 初始注入失败: %s", e)
         return tab
 
-    def _find_free_port(self, start=None):
-        """查找可用端口"""
+    def _find_free_port(self, start=None, exclude=()):
+        """查找可用端口
+
+        Args:
+            start: 起始端口；``None`` 时按 options 的随机/自动端口策略取范围。
+            exclude: 额外排除的端口，用于避开本实例自己占着、但没有登记到
+                ``_RESERVED_PORTS`` 的端口（例如用户固定的调试端口）。
+        """
         if start is None and self._options.random_port:
             range_start, range_end = self._options.random_port_range
             candidates = list(range(range_start, range_end + 1))
@@ -2441,7 +2629,7 @@ class Firefox(object):
             candidates = range(range_start, range_end + 1)
 
         for port in candidates:
-            if port in self._RESERVED_PORTS:
+            if port in self._RESERVED_PORTS or port in exclude:
                 continue
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

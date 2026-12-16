@@ -42,6 +42,7 @@ BROWSER_TEST_FILES = {
     "tests/features/test_interceptor_responses.py",
     "tests/features/test_interceptor_slow_responses.py",
     "tests/features/test_listener_response_body.py",
+    "tests/features/test_marionette_port_concurrency.py",
     "tests/features/test_private_mode.py",
     "tests/features/test_scroll_then_click_visual.py",
     "tests/features/test_storage.py",

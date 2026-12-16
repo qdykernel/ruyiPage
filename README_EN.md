@@ -298,6 +298,7 @@ The table below summarizes the `opt` options that users can call directly today.
 | `set_port(port)` | Set a fixed remote-debugging port and disable random port selection | You need a stable address for attach/debugging, or want to control the exact port |
 | `set_random_port(start=10000, end=65535)` | Randomly choose an available remote-debugging port | Default for new launches; useful for avoiding predictable ports such as 9222 |
 | `set_auto_port(True)` | Sequentially find an available port | You want deterministic batch startup behavior without manually choosing each port |
+| `set_marionette_port(port)` | Pin the Marionette port | Assigned per instance automatically; only set it when an external tool needs a fixed port |
 | `existing_only(True)` | Attach to an existing browser without launching a new one | Connecting to a manually started Firefox, ADS, or a fingerprint browser |
 | `set_retry(times, interval)` | Configure connection retries and retry interval | Slow startup, remote instability, or delayed debug-port readiness |
 | `set_profile(path)` | Set the Firefox profile directory | Reusing login state, cookies, extensions, and preferences long-term |
@@ -611,7 +612,7 @@ source-derived coverage report:
 - [Specification snapshot](examples/w3c_bidi/w3c_bidi_apis.json)
 - [Coverage report](examples/w3c_bidi/W3C_BIDI_COMPARISON.md)
 
-All 68 commands in the current core snapshot have low-level `_bidi` wrappers,
+All 69 commands in the current core snapshot have low-level `_bidi` wrappers,
 and all 24 events can be subscribed through the generic `page.events` entry
 point. External specifications such as Bluetooth and Permissions are tracked
 separately. Whether a new command works at runtime still depends on the Firefox
@@ -651,7 +652,7 @@ Before diving into the details, this table gives a quick overview of what `ruyiP
 | Generic events | `page.events` | `browsingContext` / `network` / `script` / `input` / `log` events |
 | Network control | `page.capture` / `page.network` / `page.intercept` | Passive capture, headers, cache control, interception, mocking, fail, collector |
 | Browsing contexts | `page.contexts` | `getTree`, create tab/window, reload, viewport, screencast |
-| Browser-level tools | `page.browser_tools` | user contexts, client windows |
+| Browser-level tools | `page.browser_tools` | user contexts, client windows, preset file dialogs |
 | Script capabilities | `page.get_realms()` / `page.eval_handle()` / `page.disown_handles()` | realms, remote handles, preload scripts |
 | Emulation | `page.emulation` | UA, viewport, screen, orientation, media features, viewport meta, JS toggle |
 | JS debugging | `page.debugger` | Breakpoints, conditional breakpoints, log points, event/XHR breakpoints, property watchpoints, stepping, call stack, scope, source reading, object expansion, Map/Set entries, getter invocation, remote function calls, promise state, pause on exception, blackboxing |
@@ -1502,7 +1503,13 @@ print(len(tree.contexts))
 first = tree.contexts[0]
 print(first.context)
 print(first.url)
+print(first.title)  # top-level tab title; None for frames or when Firefox doesn't report it yet
 ```
+
+`max_depth=0` returns only top-level tabs and is the cheapest call. The spec's new
+`title` field lists every tab title without running JS in each tab;
+`page.get_tab(title=...)` / `page.get_tabs(title=...)` use it first and fall back to
+`document.title` when the browser doesn't send it.
 
 ---
 
@@ -1523,6 +1530,33 @@ Suitable for:
 
 - user context management
 - client window management
+- presetting how file dialogs are handled
+
+### Preset file dialogs
+
+When a page opens a file dialog (`<input type="file">`,
+`showOpenFilePicker()`, `showSaveFilePicker()`, `showDirectoryPicker()`), you can
+choose the files in advance so no native dialog appears:
+
+```python
+page.browser_tools.set_file_dialog_behavior("accept", ["data/a.png", "data/b.png"])
+page.ele("#upload-button").click_self()  # the page's dialog picks these two files
+
+page.browser_tools.set_file_dialog_behavior("dismiss")  # cancel every later dialog
+page.browser_tools.set_file_dialog_behavior(None)       # clear the setting
+```
+
+- With a local browser, paths are made absolute on this machine: relative paths
+  use the working directory, and on Windows the drive is added and `/` becomes
+  `\` (Windows Firefox rejects forward slashes). With a remote browser, paths
+  are sent unchanged, so pass absolute paths on the remote machine.
+- Pass `user_contexts=[...]` to limit the setting to specific containers.
+- If a path doesn't exist, has the wrong type, or several paths are given to a
+  single-file dialog, the browser cancels the dialog instead of raising an error.
+- If you already have the file input element, `ele.input(path)` is simpler.
+- `False` means the running Firefox doesn't implement
+  `browser.setFileDialogBehavior` yet (Firefox 162 doesn't), or doesn't support
+  this setting (for example, per-container settings).
 
 ### Typical usage
 

@@ -136,6 +136,10 @@ class FirefoxOptions(object):
         # 启动时会直接崩溃或闪退，导致后续 BiDi 端口连接失败。
         # 默认保持启用以兼容历史行为，但允许用户显式关闭。
         self._marionette_enabled = True  # 是否启用 Marionette 启动通道
+        # Marionette 监听端口。None 表示启动时自动挑一个空闲端口：Firefox 默认
+        # 固定用 2828，多个实例前后脚启动时会抢同一个端口，抢不到的那个浏览器
+        # 会自行退出（表现为 BiDi 连接随机断开）。
+        self._marionette_port = None
         # None 表示仅在 Windows 提权会话中自动启用；True/False 是显式覆盖。
         # 这既修复提权环境的 Firefox 155 连接问题，也避免在其他环境中
         # 无条件扩大 Remote Agent 权限。
@@ -317,6 +321,11 @@ class FirefoxOptions(object):
     def marionette_enabled(self):
         """是否启用 Marionette 启动通道。"""
         return self._marionette_enabled
+
+    @property
+    def marionette_port(self):
+        """Marionette 监听端口；``None`` 表示启动时自动分配。"""
+        return self._marionette_port
 
     @property
     def system_access_allowed(self):
@@ -1145,6 +1154,29 @@ class FirefoxOptions(object):
         self._marionette_enabled = bool(on_off)
         return self
 
+    def set_marionette_port(self, port):
+        """固定 Marionette 监听端口。
+
+        Args:
+            port: 端口号；``None`` 表示恢复默认的「启动时自动分配空闲端口」。
+
+        Returns:
+            self
+
+        说明：
+            - 默认自动分配。Firefox 自己的默认值是固定的 2828，多个实例前后脚
+              启动时会抢同一个端口，抢不到的浏览器会自行退出，表现为连接随机断开。
+            - 只有在需要从外部工具连固定端口时才显式指定；同时跑多个实例时，
+              固定端口会把这个竞态带回来。
+        """
+        self._marionette_port = None if port is None else int(port)
+        return self
+
+    def _set_marionette_port_for_launch(self, port):
+        """供 Firefox 启动流程回填自动分配到的端口（不改变用户显式设置的语义）。"""
+        self._marionette_port = int(port)
+        return self
+
     def allow_system_access(self, on_off=True):
         """设置是否允许 WebDriver 访问 Firefox 的特权上下文。
 
@@ -1744,6 +1776,9 @@ class FirefoxOptions(object):
         # 而在浏览器尚未建立 BiDi 连接前就崩溃/闪退。
         if self._marionette_enabled:
             prefs.setdefault("marionette.enabled", True)
+            # 没有 --marionette-port 命令行开关，端口只能通过这个 pref 指定。
+            if self._marionette_port is not None:
+                prefs.setdefault("marionette.port", int(self._marionette_port))
 
         # 下载设置
         if self._download_path:

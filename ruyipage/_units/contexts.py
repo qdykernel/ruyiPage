@@ -26,7 +26,10 @@ class ContextInfo(object):
         self.parent = self.raw.get("parent")
         self.original_opener = self.raw.get("originalOpener")
         self.client_window = self.raw.get("clientWindow")
-        self.children = [ContextInfo(i) for i in self.raw.get("children", [])]
+        # 只有顶层 tab/window 才带 title；frame 和尚未实现该字段的 Firefox 为 None。
+        self.title = self.raw.get("title")
+        # 到达 maxDepth 的节点 children 为 null（规范允许），按空列表处理。
+        self.children = [ContextInfo(i) for i in self.raw.get("children") or []]
 
     def __repr__(self):
         return "<ContextInfo {} {}>".format(self.context or "", (self.url or "")[:80])

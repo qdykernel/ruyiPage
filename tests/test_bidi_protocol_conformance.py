@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+from pathlib import Path
+
 import pytest
 
 from ruyipage._bidi import browser_module, browsing_context, emulation, network, script, session
@@ -18,6 +20,72 @@ def test_create_user_context_sends_latest_optional_parameters():
     driver = DummyDriver()
     browser_module.create_user_context(driver, accept_insecure_certs=True, proxy={"proxyType": "manual", "httpProxy": "proxy.test"}, unhandled_prompt_behavior={"default": "dismiss"})
     assert driver.calls[-1] == ("browser.createUserContext", {"acceptInsecureCerts": True, "proxy": {"proxyType": "manual", "httpProxy": "proxy.test"}, "unhandledPromptBehavior": {"default": "dismiss"}}, {})
+
+
+def test_set_file_dialog_behavior_sends_discriminated_union():
+    driver = DummyDriver()
+
+    browser_module.set_file_dialog_behavior(driver, "accept", "/tmp/a.txt")
+    assert driver.calls[-1] == (
+        "browser.setFileDialogBehavior",
+        {"fileDialogBehavior": {"type": "accept", "paths": ["/tmp/a.txt"]}},
+        {},
+    )
+    browser_module.set_file_dialog_behavior(
+        driver,
+        "accept",
+        ("/tmp/a.txt", Path("/tmp/b.txt")),
+        user_contexts="uc-1",
+    )
+    assert driver.calls[-1][1] == {
+        "fileDialogBehavior": {
+            "type": "accept",
+            "paths": ["/tmp/a.txt", str(Path("/tmp/b.txt"))],
+        },
+        "userContexts": ["uc-1"],
+    }
+    browser_module.set_file_dialog_behavior(driver, "dismiss", user_contexts=["uc-1", "uc-2"])
+    assert driver.calls[-1][1] == {
+        "fileDialogBehavior": {"type": "dismiss"},
+        "userContexts": ["uc-1", "uc-2"],
+    }
+    browser_module.set_file_dialog_behavior(driver, None)
+    assert driver.calls[-1][1] == {"fileDialogBehavior": None}
+    # 任意可迭代对象都展开成列表，不能把 set 整个塞进去（json 序列化会失败）
+    browser_module.set_file_dialog_behavior(driver, "dismiss", user_contexts={"uc-1"})
+    assert driver.calls[-1][1]["userContexts"] == ["uc-1"]
+    browser_module.set_file_dialog_behavior(
+        driver, "dismiss", user_contexts=(uc for uc in ["uc-1", "uc-2"])
+    )
+    assert driver.calls[-1][1]["userContexts"] == ["uc-1", "uc-2"]
+
+
+@pytest.mark.parametrize(
+    "behavior, paths, user_contexts, error, match",
+    [
+        ("accept", None, None, ValueError, "required"),
+        ("accept", [], None, ValueError, "must not be empty"),
+        ("accept", [""], None, ValueError, "empty strings"),
+        ("accept", [b"/tmp/a.txt"], None, TypeError, "os.PathLike"),
+        ("accept", 42, None, TypeError, "list of paths"),
+        ("dismiss", ["/tmp/a.txt"], None, ValueError, "only valid"),
+        (None, ["/tmp/a.txt"], None, ValueError, "only valid"),
+        ("cancel", None, None, ValueError, "accept"),
+        ("dismiss", None, [], ValueError, "must not be empty"),
+        ("dismiss", None, ["uc-1", ""], ValueError, "non-empty strings"),
+        ("dismiss", None, [1], ValueError, "non-empty strings"),
+        ("dismiss", None, 7, TypeError, "iterable of strings"),
+    ],
+)
+def test_set_file_dialog_behavior_rejects_invalid_shapes(
+    behavior, paths, user_contexts, error, match
+):
+    driver = DummyDriver()
+    with pytest.raises(error, match=match):
+        browser_module.set_file_dialog_behavior(
+            driver, behavior, paths, user_contexts=user_contexts
+        )
+    assert driver.calls == []
 
 
 def test_subscribe_supports_user_contexts():

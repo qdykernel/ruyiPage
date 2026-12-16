@@ -5,6 +5,7 @@
 """
 
 import logging
+import os
 import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING
 from .._base.base import BaseElement
 from .._functions.bidi_values import JS_FAILED, parse_value, make_shared_ref
 from .._functions.element_snapshot import ELEMENT_ATTRIBUTE_JS, ELEMENT_SNAPSHOT_JS
+from .._functions.file_paths import to_browser_paths
 from .._functions.keys import Keys
 from .._functions.sleep import sleep as _sleep
 from .._bidi import script as bidi_script
@@ -579,14 +581,19 @@ class FirefoxElement(BaseElement):
         """
         # 文件输入
         if self.tag == "input" and self.attr("type") == "file":
-            if isinstance(text, str):
+            if isinstance(text, (str, os.PathLike)):
                 text = [text]
+            browser = getattr(self._owner, "browser", None)
+            is_local = getattr(browser, "is_local", None)
+            files = to_browser_paths(
+                list(text), True if is_local is None else bool(is_local)
+            )
             self._owner._driver._browser_driver.run(
                 "input.setFiles",
                 {
                     "context": self._owner._context_id,
                     "element": make_shared_ref(self._shared_id),
-                    "files": list(text),
+                    "files": files,
                 },
             )
             return self

@@ -1,8 +1,21 @@
 # -*- coding: utf-8 -*-
 """BrowserManager - 浏览器级能力管理器。"""
 
+import logging
+
 from .._bidi import browser_module as bidi_browser
 from .._bidi import browsing_context as bidi_context
+from .._functions.file_paths import to_browser_paths
+from ..errors import BiDiError
+
+logger = logging.getLogger("ruyipage")
+
+
+def _browser_is_local(owner):
+    """浏览器是否在本机；拿不到 browser 对象时按本机处理。"""
+    browser = getattr(owner, "browser", None)
+    is_local = getattr(browser, "is_local", None)
+    return True if is_local is None else bool(is_local)
 
 
 class BrowserManager(object):
@@ -160,3 +173,53 @@ class BrowserManager(object):
             x=x,
             y=y,
         )
+
+    def set_file_dialog_behavior(self, behavior, paths=None, user_contexts=None):
+        """预设文件选择框的处理方式，页面打开文件选择框时不再弹出系统对话框。
+
+        对 ``<input type="file">``、``showOpenFilePicker()``、
+        ``showSaveFilePicker()``、``showDirectoryPicker()`` 都生效。
+        已经拿到 file input 元素时，直接 ``ele.input(path)`` 更简单；
+        这个方法适合点击按钮后由页面脚本打开选择框的场景。
+
+        Args:
+            behavior: ``'accept'`` 自动选中 ``paths``；``'dismiss'`` 直接取消；
+                ``None`` 清除配置。
+            paths: ``behavior='accept'`` 时必填，单个路径或路径列表。
+                浏览器在本机时，相对路径按当前工作目录转成绝对路径
+                （Windows 上同时补全盘符、把 ``/`` 换成 ``\\``）；连接远程浏览器时
+                原样发送，请传浏览器所在机器上的绝对路径。路径不存在、类型不符，
+                或给单选框传多个路径时，浏览器会静默取消对话框。
+            user_contexts: 只对这些 user context 生效；``None`` 表示整个浏览器。
+
+        Returns:
+            bool: ``True`` 表示浏览器已接受配置；``False`` 表示当前 Firefox
+            尚未实现 ``browser.setFileDialogBehavior``，或不支持这种配置
+            （例如不能按 user context 设置），日志里会说明是哪一种。
+
+        适用场景：
+            - 自动完成页面脚本触发的上传
+            - 让测试里意外出现的文件选择框直接取消，避免卡住
+        """
+        if behavior == "accept" and paths is not None:
+            paths = to_browser_paths(paths, _browser_is_local(self._owner))
+        try:
+            bidi_browser.set_file_dialog_behavior(
+                self._owner._driver,
+                behavior,
+                paths=paths,
+                user_contexts=user_contexts,
+            )
+        except BiDiError as e:
+            if e.error == "unknown command":
+                logger.warning("当前 Firefox 未实现 browser.setFileDialogBehavior: %s", e)
+                return False
+            if e.error == "unsupported operation":
+                logger.warning(
+                    "当前 Firefox 不支持这种文件选择框设置%s: %s",
+                    "（按 user context 设置）" if user_contexts is not None else "",
+                    e,
+                )
+                return False
+            raise
+        return True

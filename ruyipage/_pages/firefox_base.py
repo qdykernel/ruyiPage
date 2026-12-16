@@ -3566,7 +3566,11 @@ class FirefoxBase(BasePage):
             profile = getattr(browser, "_auto_profile", None) or (
                 browser.options.profile_path if hasattr(browser, "options") else None
             )
-            self._config = ConfigManager(profile_path=profile)
+            # 端口是每个实例独立分配的，不能用 ConfigManager 的默认 2828
+            options = getattr(browser, "options", None)
+            marionette_port = getattr(options, "marionette_port", None)
+            kwargs = {} if marionette_port is None else {"marionette_port": marionette_port}
+            self._config = ConfigManager(profile_path=profile, **kwargs)
         return self._config
 
     @property

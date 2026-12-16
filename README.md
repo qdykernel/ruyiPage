@@ -261,6 +261,7 @@ page.quit()
 | `set_port(port)` | 设置固定远程调试端口，并关闭随机端口 | 需要稳定地址用于 attach / 调试，或明确控制端口 |
 | `set_random_port(start=10000, end=65535)` | 随机选择可用远程调试端口 | 新启动的默认策略，用于避开 9222 这类可预测端口 |
 | `set_auto_port(True)` | 按顺序自动寻找可用端口 | 想要可预测的批量启动行为，但不想手动挑每个端口 |
+| `set_marionette_port(port)` | 固定 Marionette 端口 | 默认每个实例自动分配，不用设；只有外部工具要连固定端口时才指定 |
 | `existing_only(True)` | 只接管已有浏览器，不启动新浏览器 | 连接手动启动的 Firefox、ADS、指纹浏览器 |
 | `set_retry(times, interval)` | 设置连接重试次数和间隔 | 启动慢、远程环境抖动、端口就绪较慢 |
 | `set_profile(path)` | 指定 Firefox profile 目录 | 想长期复用登录态、Cookie、扩展、首选项 |
@@ -570,7 +571,7 @@ print(page.url)
 - [规范快照](examples/w3c_bidi/w3c_bidi_apis.json)
 - [覆盖报告](examples/w3c_bidi/W3C_BIDI_COMPARISON.md)
 
-当前核心规范快照中的 68 个命令均有 `_bidi` 底层封装，24 个事件均可通过
+当前核心规范快照中的 69 个命令均有 `_bidi` 底层封装，24 个事件均可通过
 `page.events` 通用入口订阅。Bluetooth、Permissions 等外部扩展规范单独统计；
 浏览器是否实现某个新命令仍取决于 Firefox 版本。
 
@@ -608,7 +609,7 @@ python examples/w3c_bidi/generate_comparison.py --check
 | 通用事件 | `page.events` | browsingContext / network / script / input / log 事件 |
 | 网络控制 | `page.capture` / `page.network` / `page.intercept` | 被动抓包、请求头、缓存控制、拦截、mock、fail、collector |
 | 浏览上下文 | `page.contexts` | getTree、create tab/window、reload、viewport、screencast |
-| 浏览器级能力 | `page.browser_tools` | user context、client window |
+| 浏览器级能力 | `page.browser_tools` | user context、client window、文件选择框预设 |
 | 脚本能力 | `page.get_realms()` / `page.eval_handle()` / `page.disown_handles()` | realms、远程对象句柄、preload script |
 | Emulation | `page.emulation` | UA、viewport、screen、orientation、媒体特征、viewport meta、JS 开关 |
 | JS 断点调试 | `page.debugger` | 断点、条件断点、日志断点、事件/XHR 断点、属性监视点、单步、调用栈、作用域、读源码、对象展开、Map/Set 内容、调用 getter、远程调用函数、Promise 状态、异常暂停、黑盒化 |
@@ -1498,7 +1499,12 @@ print(len(tree.contexts))
 first = tree.contexts[0]
 print(first.context)
 print(first.url)
+print(first.title)  # 顶层 tab 的标题；frame 或尚未实现该字段的 Firefox 为 None
 ```
+
+`max_depth=0` 只取顶层 tab，开销最小。规范新增的 `title` 字段让列出所有 tab 标题
+不必再逐个执行 JS；`page.get_tab(title=...)` / `page.get_tabs(title=...)` 会优先用它，
+浏览器没返回时自动退回 `document.title`。
 
 ---
 
@@ -1519,6 +1525,30 @@ page.browser_tools.set_window_state(windows[0]["clientWindow"], state="maximized
 
 - user context 管理
 - client window 管理
+- 预设文件选择框的处理方式
+
+### 预设文件选择框
+
+页面打开文件选择框时（`<input type="file">`、`showOpenFilePicker()`、
+`showSaveFilePicker()`、`showDirectoryPicker()`），可以提前指定要选中的文件，
+这样就不会弹出系统对话框：
+
+```python
+page.browser_tools.set_file_dialog_behavior("accept", ["data/a.png", "data/b.png"])
+page.ele("#upload-button").click_self()  # 页面打开的选择框直接选中这两个文件
+
+page.browser_tools.set_file_dialog_behavior("dismiss")  # 之后的选择框一律取消
+page.browser_tools.set_file_dialog_behavior(None)       # 清除设置
+```
+
+- 浏览器在本机时，路径会转成本机绝对路径：相对路径按当前工作目录补全，Windows 上还会补盘符、
+  把 `/` 换成 `\`（Windows 版 Firefox 不认正斜杠）。连接远程浏览器时路径原样发送，
+  请传远程机器上的绝对路径。
+- 传 `user_contexts=[...]` 只对指定容器生效。
+- 路径不存在、类型不符，或给单选框传了多个路径，浏览器会直接取消选择框，不会报错。
+- 已经拿到 file input 元素时，直接 `ele.input(path)` 更简单。
+- 返回 `False` 表示当前 Firefox 还没实现 `browser.setFileDialogBehavior`（Firefox 162 尚未实现），
+  或不支持这种设置（例如不能按容器分别设置）。
 
 ### 典型用法
 

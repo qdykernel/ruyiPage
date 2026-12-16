@@ -178,3 +178,80 @@ def set_download_behavior(
             user_contexts if isinstance(user_contexts, list) else [user_contexts]
         )
     return driver.run("browser.setDownloadBehavior", params)
+
+
+def _file_dialog_paths(paths):
+    if paths is None:
+        raise ValueError("paths is required when behavior is 'accept'")
+    items = [paths] if isinstance(paths, (str, os.PathLike)) else paths
+    if not isinstance(items, (list, tuple)):
+        raise TypeError("paths must be a path or a list of paths")
+    values = []
+    for item in items:
+        value = os.fspath(item) if isinstance(item, os.PathLike) else item
+        if not isinstance(value, str):
+            raise TypeError("paths must contain str or os.PathLike items")
+        if not value:
+            raise ValueError("paths must not contain empty strings")
+        values.append(value)
+    if not values:
+        raise ValueError("paths must not be empty")
+    return values
+
+
+def _user_context_list(user_contexts):
+    if isinstance(user_contexts, str):
+        values = [user_contexts]
+    else:
+        try:
+            values = list(user_contexts)
+        except TypeError:
+            raise TypeError(
+                "user_contexts must be a string or an iterable of strings"
+            ) from None
+    if not values:
+        raise ValueError("user_contexts must not be empty")
+    if not all(isinstance(value, str) and value for value in values):
+        raise ValueError("user_contexts must contain non-empty strings")
+    return values
+
+
+def set_file_dialog_behavior(driver, behavior, paths=None, user_contexts=None):
+    """预设文件选择框的处理方式（browser.setFileDialogBehavior）。
+
+    配置后，页面再打开 ``<input type="file">``、``showOpenFilePicker()``、
+    ``showSaveFilePicker()`` 或 ``showDirectoryPicker()`` 时不会弹出系统对话框，
+    而是按这里的设置直接选中文件或取消。优先级高于 ``unhandledPromptBehavior``
+    里的 ``file`` 和 ``default`` 项。
+
+    Args:
+        behavior: ``'accept'`` 自动选中 ``paths``；``'dismiss'`` 直接取消；
+            ``None`` 清除配置，恢复默认处理。
+        paths: ``behavior='accept'`` 时必填，单个路径或路径列表，原样交给浏览器解释。
+            规范不规定路径格式，浏览器可能只认绝对路径（浏览器在本机时，高层入口
+            ``page.browser_tools`` 会先补全相对路径）。路径不存在、类型不符
+            （例如给目录选择框传文件），或给单选框传多个路径时，
+            浏览器会静默取消对话框，不会报错。
+        user_contexts: 只对这些 user context 生效；``None`` 表示全局。
+            不接受 browsingContext。
+
+    Returns:
+        dict: BiDi 命令返回结果，通常为空字典。
+
+    Raises:
+        BiDiError: 浏览器未实现时为 ``unknown command``；
+            不支持该配置或不支持按 user context 设置时为 ``unsupported operation``。
+    """
+    if behavior == "accept":
+        file_dialog_behavior = {"type": "accept", "paths": _file_dialog_paths(paths)}
+    elif behavior in ("dismiss", None):
+        if paths is not None:
+            raise ValueError("paths is only valid when behavior is 'accept'")
+        file_dialog_behavior = None if behavior is None else {"type": "dismiss"}
+    else:
+        raise ValueError("behavior must be 'accept', 'dismiss' or None")
+
+    params = {"fileDialogBehavior": file_dialog_behavior}
+    if user_contexts is not None:
+        params["userContexts"] = _user_context_list(user_contexts)
+    return driver.run("browser.setFileDialogBehavior", params)
