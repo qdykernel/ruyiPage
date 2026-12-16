@@ -44,12 +44,23 @@ class FakeRdp(object):
         self.connected = False
 
 
-def _debugger(replies=None, thread_actor="thread1"):
+def _debugger(replies=None, thread_actor="thread1", extra_targets=()):
     debugger = Debugger(owner=None)
     debugger._rdp = FakeRdp(replies)
     debugger._thread_actor = thread_actor
+    # attach 后的状态：每个 target（顶层页面 + 各跨进程 iframe）一项
+    debugger._targets = {
+        thread_actor: {
+            "threadActor": thread_actor,
+            "url": "https://x.test/",
+            "isTopLevelTarget": True,
+        }
+    }
+    for target in extra_targets:
+        debugger._targets[target["threadActor"]] = target
     # 真实服务端的 where 只带 source actor，URL 靠这张表换算
     debugger._source_urls = {"src1": "https://x.test/app.js"}
+    debugger._source_threads = {"src1": thread_actor}
     return debugger
 
 
@@ -503,7 +514,7 @@ def test_step_variants_send_expected_resume_limits():
         debugger = _debugger()
         debugger._handle_paused(PAUSED_PACKET)
 
-        getattr(debugger, method)()
+        getattr(debugger, method)(wait=False)
 
         actor, type_, params = debugger._rdp.calls[-1]
         assert (actor, type_) == ("thread1", "resume")
@@ -1184,7 +1195,7 @@ def test_restart_frame_uses_restart_resume_limit():
     debugger = _debugger()
     debugger._handle_paused(PAUSED_PACKET)
 
-    debugger.restart_frame()
+    debugger.restart_frame(wait=False)
 
     _actor, type_, params = debugger._rdp.calls[-1]
     assert type_ == "resume"
@@ -2030,3 +2041,187 @@ def test_api_calls_before_start_raise_clear_error():
     ):
         with pytest.raises(DebuggerError, match="调试通道未启动"):
             call()
+
+
+# ── 跨进程 iframe 调试 ──
+
+CF_TARGET = {
+    "threadActor": "iframeThread",
+    "actor": "iframeTarget",
+    "consoleActor": "iframeConsole",
+    "url": "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x",
+    "isTopLevelTarget": False,
+}
+
+
+def test_sources_cover_every_attached_target():
+    """跨进程 iframe 有独立 target，源表必须把它们合并进来。"""
+    debugger = _debugger(
+        replies={
+            ("thread1", "sources"): {"sources": [{"actor": "s-top", "url": "https://x.test/app.js"}]},
+            ("iframeThread", "sources"): {"sources": [{"actor": "s-cf", "url": CF_TARGET["url"] + "/c.js"}]},
+        },
+        extra_targets=[CF_TARGET],
+    )
+
+    urls = [s.url for s in debugger.sources()]
+
+    assert "https://x.test/app.js" in urls
+    assert CF_TARGET["url"] + "/c.js" in urls
+    # 源要记住自己属于哪个 target，否则断点会发错线程
+    assert debugger._source_threads["s-cf"] == "iframeThread"
+
+
+def test_breakpoint_goes_to_the_target_owning_the_source():
+    debugger = _debugger(
+        replies={
+            ("iframeThread", "sources"): {"sources": [{"actor": "s-cf", "url": CF_TARGET["url"] + "/c.js"}]},
+            ("s-cf", "getBreakpointPositionsCompressed"): {"positions": {"1": [40, 99]}},
+            ("thread1", "sources"): {"sources": []},
+        },
+        extra_targets=[CF_TARGET],
+    )
+    debugger.sources()
+
+    bp = debugger.set_breakpoint(CF_TARGET["url"] + "/c.js", 1)
+
+    assert bp.thread_actor == "iframeThread"
+    sent = [c for c in debugger._rdp.calls if c[1] == "setBreakpoint"]
+    assert sent and sent[-1][0] == "iframeThread", "断点必须发给 iframe 自己的 thread"
+
+
+def test_resume_and_frames_follow_the_thread_that_actually_paused():
+    """iframe 断住时，resume/单步/调用栈发给顶层 target 会失效。"""
+    debugger = _debugger(extra_targets=[CF_TARGET])
+    debugger._handle_paused(dict(PAUSED_PACKET, **{"from": "iframeThread"}))
+
+    debugger.frames(count=3)
+    assert [c for c in debugger._rdp.calls if c[1] == "frames"][-1][0] == "iframeThread"
+
+    debugger.resume()
+    assert [c for c in debugger._rdp.calls if c[1] == "resume"][-1][0] == "iframeThread"
+
+
+def test_toggles_apply_to_every_target():
+    """事件/XHR 断点和异常暂停是 per-thread 的，只设顶层会漏掉 iframe。"""
+    debugger = _debugger(extra_targets=[CF_TARGET])
+
+    debugger.pause_on_exceptions(True)
+    debugger.set_xhr_breakpoint("/api")
+
+    for type_ in ("reconfigure", "setXHRBreakpoint"):
+        actors = {c[0] for c in debugger._rdp.calls if c[1] == type_}
+        assert actors == {"thread1", "iframeThread"}, type_
+
+
+def test_destroyed_iframe_target_is_dropped():
+    debugger = _debugger(extra_targets=[CF_TARGET])
+
+    debugger._handle_target_destroyed({"target": CF_TARGET})
+
+    assert "iframeThread" not in debugger._targets
+    assert debugger._thread_actor == "thread1"
+
+
+def test_pause_can_target_an_iframe_by_url():
+    debugger = _debugger(extra_targets=[CF_TARGET])
+
+    debugger.pause(iframe_url="challenges.cloudflare.com")
+
+    assert debugger._rdp.calls[-1][0] == "iframeThread"
+    with pytest.raises(DebuggerError, match="没有 URL 含"):
+        debugger.pause(iframe_url="nope.example")
+
+
+def test_breakable_columns_exposes_every_position_on_a_minified_line():
+    """压缩脚本整份一行，省略 column 只会取到第一个位置。"""
+    debugger = _debugger(
+        replies={
+            ("thread1", "sources"): {"sources": [{"actor": "src1", "url": "https://x.test/app.js"}]},
+            ("src1", "getBreakpointPositionsCompressed"): {"positions": {"1": [35887, 99, 400]}},
+        }
+    )
+    debugger.sources()
+
+    assert debugger.breakable_columns("https://x.test/app.js", 1) == [99, 400, 35887]
+    assert debugger.breakable_columns("https://x.test/app.js", 7) == []
+
+
+def test_source_text_explains_the_inline_source_ordering_trap():
+    """内联源文本只在解析时缓存：导航后才 start() 就读不到了。
+
+    服务端原始错误是 NS_ERROR_CONTENT_BLOCKED，看起来像被反爬拦截，
+    实际是调用顺序问题，必须把这点说清楚。
+    """
+    class FailingRdp(FakeRdp):
+        def request(self, actor, type_, timeout=None, **params):
+            if type_ == "source":
+                raise DebuggerError(
+                    "RDP 错误 source: Error Could not load the source for "
+                    "https://cf.test/x [NS_ERROR_CONTENT_BLOCKED]"
+                )
+            return super().request(actor, type_, timeout=timeout, **params)
+
+    debugger = _debugger()
+    debugger._rdp = FailingRdp()
+
+    with pytest.raises(DebuggerError, match="导航之前调用 page.debugger.start"):
+        debugger.source_text(Source({"actor": "src1", "url": "https://cf.test/x"}))
+
+
+def test_step_waits_for_the_next_pause_by_default():
+    """单步是「恢复执行，到下一处再停」，暂停异步到达。
+
+    不等它就紧接着 resume()，会撞上空窗报「当前未处于暂停状态」——
+    真实页面上必现。
+    """
+    debugger = _debugger()
+    debugger._handle_paused(PAUSED_PACKET)
+
+    def repause():
+        time.sleep(0.05)
+        debugger._handle_paused(PAUSED_PACKET)
+
+    threading.Thread(target=repause, daemon=True).start()
+    debugger.step_over(timeout=5)
+
+    assert debugger.paused is True
+    debugger.resume()  # 不应抛异常
+
+
+def test_step_does_not_return_a_stale_pause():
+    """队列里上一次暂停的残留不能被当成单步后的新暂停。"""
+    debugger = _debugger()
+    debugger._handle_paused(PAUSED_PACKET)  # 这条会留在队列里
+
+    debugger.step_over(timeout=0.3)
+
+    # 没有新的 paused 事件，等待应当超时，状态保持未暂停
+    assert debugger.paused is False
+
+
+def test_navigation_replaces_the_stale_top_level_target():
+    """导航会换一个顶层 target，旧的留着会让 sources() 去查死 actor。"""
+    debugger = _debugger()
+    debugger._pending_targets.put(
+        {
+            "threadActor": "thread2",
+            "actor": "target2",
+            "url": "https://new.test/",
+            "isTopLevelTarget": True,
+        }
+    )
+    debugger._drain_pending_targets()
+
+    assert debugger._thread_actor == "thread2"
+    assert "thread1" not in debugger._targets
+    assert [t["url"] for t in debugger.targets] == ["https://new.test/"]
+
+
+def test_new_iframe_target_does_not_displace_the_top_level_one():
+    debugger = _debugger()
+    debugger._pending_targets.put(CF_TARGET)
+    debugger._drain_pending_targets()
+
+    assert debugger._thread_actor == "thread1"
+    assert set(debugger._targets) == {"thread1", "iframeThread"}

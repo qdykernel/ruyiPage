@@ -1745,10 +1745,36 @@ opts = FirefoxOptions()
 opts.enable_debugger()          # 写入所需 pref 并加 --start-debugger-server
 page = FirefoxPage(opts)
 
-page.debugger.start()           # 连接并 attach 当前标签页
+page.debugger.start()           # 连接并 attach 页面及其所有跨进程 iframe
 ```
 
 `enable_debugger(port=6000)` 可以指定端口。`start(auto_resume_after=30)` 可以开启暂停看门狗（见下文注意事项）。
+
+**建议在导航之前 `start()`**：文档内联脚本（含 iframe 文档里的 `<script>`）的源码文本
+由 HTML 解析器在页面解析时交给 devtools 缓存，而该缓存从 `start()` 起才建立。导航之后
+再 start，这类源的 `source_text()` 会失败（服务端只能按 URL 重新下载，一次性地址会被拒）。
+断点功能不受影响。
+
+```python
+page.get('about:blank')
+page.debugger.start()
+page.get('https://example.com')   # 解析期间的源码都会被缓存下来
+```
+
+### 调试 iframe
+
+跨源 iframe 在 Fission 下跑在独立进程里，有自己的 JS 线程。`start()` 会自动把它们
+一并纳入调试范围，不需要先切进 frame：
+
+```python
+page.debugger.targets          # 顶层页面 + 各跨进程 iframe
+page.debugger.sources()        # 合并所有 target 的源
+page.debugger.set_breakpoint(iframe_script_url, 42)   # 自动发给拥有该源的 target
+page.debugger.pause(iframe_url='challenges.cloudflare.com')  # 只暂停某个 iframe
+```
+
+命中 iframe 里的断点后，`frames()` / `scope()` / `step_over()` / `resume()` 都会
+自动作用于真正断住的那个线程。
 
 ### 读源码
 
@@ -1758,6 +1784,11 @@ for s in page.debugger.sources():
 
 code = page.debugger.source_text('app.js')          # 也接受 Source 对象
 lines = page.debugger.breakable_lines('app.js')     # 哪些行可以下断点
+
+# 压缩脚本整份只有一行，这一行上可能有上万个断点位置。
+# 省略 column 只会取第一个——它往往根本不会执行，看起来就像断点失效。
+cols = page.debugger.breakable_columns(url, 1)
+page.debugger.set_breakpoint(url, 1, column=cols[0])
 ```
 
 `source_text()` 返回的是**JS 引擎正在执行的那份文本**，行号与断点位置、调用栈里的 `line` 完全对齐。这一点自己下载 URL 做不到：

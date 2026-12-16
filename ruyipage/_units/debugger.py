@@ -21,6 +21,16 @@
     page.debugger.step_over()
     page.debugger.resume()
 
+跨进程 iframe
+------------
+``start()`` 会把页面和它所有跨源 iframe（Fission 下各自独立进程、独立 JS 线程）
+一并纳入调试：``sources()`` 合并所有 target 的源，断点自动发给拥有该源的 target，
+命中后 ``frames()`` / ``scope()`` / ``resume()`` 作用于真正断住的那个线程。
+``page.debugger.targets`` 可以查看当前纳入的 target。
+
+内联脚本的源码文本只在页面解析时被缓存，因此要读 ``source_text()`` 需在导航之前
+``start()``；断点功能不受调用顺序影响。
+
 重要限制
 --------
 JS 线程暂停期间，任何依赖 JS 执行的操作（``run_js``、点击、取元素文本等）
@@ -233,15 +243,34 @@ def _to_grip_argument(value):
 class Breakpoint(object):
     """一个已设置的断点。"""
 
-    __slots__ = ("url", "line", "column", "source_actor", "condition", "log_value")
+    __slots__ = (
+        "url",
+        "line",
+        "column",
+        "source_actor",
+        "condition",
+        "log_value",
+        "thread_actor",
+    )
 
-    def __init__(self, url, line, column, source_actor, condition=None, log_value=None):
+    def __init__(
+        self,
+        url,
+        line,
+        column,
+        source_actor,
+        condition=None,
+        log_value=None,
+        thread_actor=None,
+    ):
         self.url = url
         self.line = line
         self.column = column
         self.source_actor = source_actor
         self.condition = condition
         self.log_value = log_value
+        # 断点所属 target 的 thread actor（跨进程 iframe 有自己的）
+        self.thread_actor = thread_actor
 
     @property
     def is_log_point(self):
@@ -376,6 +405,13 @@ class Debugger(object):
         self._rdp = None
         self._thread_actor = None
         self._target_actor = None
+        self._watcher_actor = None
+        # {thread actor: target form}，顶层页面和每个跨进程 iframe 各占一项
+        self._targets = {}
+        self._targets_lock = threading.Lock()
+        self._pending_targets = Queue()
+        # {source actor: thread actor}，断点要发给拥有该源的 target
+        self._source_threads = {}
         self._breakpoints = []
         self._paused = None
         self._paused_queue = Queue()
@@ -386,6 +422,7 @@ class Debugger(object):
         self._auto_resume_after = None
         self._watchdog = None
         self._console_actor = None
+        self._paused_thread = None  # 真正断住的 thread actor
         self._log_entries = deque(maxlen=_MAX_LOG_ENTRIES)
 
     # ── 状态 ──
@@ -463,8 +500,8 @@ class Debugger(object):
             self._rdp = None
             raise
 
-        connection.on_event("paused", self._handle_paused, actor=self._thread_actor)
-        connection.on_event("resumed", self._handle_resumed, actor=self._thread_actor)
+        # paused/resumed 的监听在 _attach_target 里按 target 逐个注册：
+        # 跨进程 iframe 有自己的 thread actor，断住的可能是其中任何一个。
 
         # 预热源表：paused 事件在 RDP 读线程上处理，不能在那里再发请求，
         # 因此帧的 URL 只能从缓存换算。
@@ -489,6 +526,15 @@ class Debugger(object):
         self._rdp = None
         self._thread_actor = None
         self._target_actor = None
+        self._watcher_actor = None
+        with self._targets_lock:
+            self._targets = {}
+        self._source_threads = {}
+        while True:
+            try:
+                self._pending_targets.get_nowait()
+            except Empty:
+                break
         self._breakpoints = []
         self._sources_by_url = {}
         self._source_urls = {}
@@ -496,6 +542,7 @@ class Debugger(object):
         self._disarm_watchdog()
         with self._state_lock:
             self._paused = None
+            self._paused_thread = None
         return self
 
     def _resolve_port(self, port):
@@ -524,19 +571,125 @@ class Debugger(object):
         if tab is None:
             tab = next((t for t in tabs if t.get("selected")), tabs[0])
 
-        target = self._rdp.request(tab["actor"], "getTarget").get("frame") or {}
+        self._attach_targets(tab)
+
+    def _attach_targets(self, tab):
+        """attach 到该标签页的所有 frame target，包括跨进程 iframe。
+
+        Fission 把跨源 iframe 放进独立进程，各自有独立的 thread actor，顶层
+        target 的 thread 对它们下不了断点。Watcher actor 会把每个 frame 作为
+        独立 target 推送出来，逐个 attach 才能调试 iframe 里的脚本。
+        """
+        # isServerTargetSwitchingEnabled 必须显式传 true：否则服务端认为顶层
+        # target 由 descriptor.getTarget 负责创建，watchTargets 连顶层都不推送，
+        # 客户端会一个 target 都收不到。
+        watcher = self._rdp.request(
+            tab["actor"],
+            "getWatcher",
+            isServerTargetSwitchingEnabled=True,
+            isPopupDebuggingEnabled=False,
+        )
+        self._watcher_actor = watcher.get("actor")
+        if not self._watcher_actor:
+            raise DebuggerError("devtools server 未提供 watcher actor")
+
+        # 先挂回调再 watchTargets：已存在的 target 会在该请求返回前推送完毕。
+        self._rdp.on_event(
+            "target-available-form", self._handle_target_available, self._watcher_actor
+        )
+        self._rdp.on_event(
+            "target-destroyed-form", self._handle_target_destroyed, self._watcher_actor
+        )
+        self._rdp.request(self._watcher_actor, "watchTargets", targetType="frame")
+
+        # 已推送的 target 在读线程上排队，attach 要回到调用线程做：RDP 请求
+        # 不能在读线程里发（会和应答等待互相死锁）。
+        self._drain_pending_targets()
+
+        if not self._thread_actor:
+            raise DebuggerError("未能 attach 到任何 target，无法进行断点调试")
+
+    def _handle_target_available(self, packet):
+        """watcher 推送新 target；只登记，attach 留给调用线程。"""
+        target = packet.get("target") or {}
+        if not target.get("threadActor"):
+            return
+        self._pending_targets.put(target)
+
+    def _handle_target_destroyed(self, packet):
+        target = packet.get("target") or {}
         thread_actor = target.get("threadActor")
         if not thread_actor:
-            raise DebuggerError("目标未提供 threadActor，无法进行断点调试")
+            return
+        with self._targets_lock:
+            self._targets.pop(thread_actor, None)
+            if self._thread_actor == thread_actor:
+                # 顶层 target 没了就另选一个，避免后续请求打到已销毁的 actor
+                self._thread_actor = next(iter(self._targets), None)
 
-        self._target_actor = target.get("actor")
-        self._thread_actor = thread_actor
-        self._console_actor = target.get("consoleActor")
-        self._rdp.request(thread_actor, "attach", options={})
-        if self._console_actor:
+    def _drain_pending_targets(self):
+        """attach 掉所有排队中的 target；新 iframe 出现时也靠它跟进。"""
+        attached = []
+        while True:
+            try:
+                target = self._pending_targets.get_nowait()
+            except Empty:
+                break
+            if self._attach_target(target):
+                attached.append(target)
+        return attached
+
+    def _attach_target(self, target):
+        thread_actor = target.get("threadActor")
+        with self._targets_lock:
+            if not thread_actor or thread_actor in self._targets:
+                return False
+            self._targets[thread_actor] = target
+
+        try:
+            self._rdp.request(thread_actor, "attach", options={})
+        except DebuggerError as exc:
+            # iframe 可能在 attach 之前就被移除，这不该让整次调试失败
+            logger.debug("attach target 失败 %s: %s", target.get("url"), exc)
+            with self._targets_lock:
+                self._targets.pop(thread_actor, None)
+            return False
+
+        self._rdp.on_event("paused", self._handle_paused, actor=thread_actor)
+        self._rdp.on_event("resumed", self._handle_resumed, actor=thread_actor)
+
+        console_actor = target.get("consoleActor")
+        if console_actor:
             self._rdp.on_event(
-                "consoleAPICall", self._handle_console_message, self._console_actor
+                "consoleAPICall", self._handle_console_message, console_actor
             )
+
+        with self._targets_lock:
+            if target.get("isTopLevelTarget"):
+                # 导航会换一个顶层 target（server target switching）。旧的已经
+                # 失效，留在表里会让 sources() 去查一个死 actor，还会让
+                # targets 里出现两个 top=True，看起来像没清理干净。
+                stale = [
+                    actor
+                    for actor, form in self._targets.items()
+                    if form.get("isTopLevelTarget") and actor != thread_actor
+                ]
+                for actor in stale:
+                    self._targets.pop(actor, None)
+                    logger.debug("丢弃已失效的顶层 target: %s", actor)
+                self._thread_actor = thread_actor
+                self._target_actor = target.get("actor")
+                self._console_actor = console_actor
+            elif self._thread_actor is None:
+                self._thread_actor = thread_actor
+                self._target_actor = target.get("actor")
+                self._console_actor = console_actor
+        logger.debug(
+            "已 attach target: %s (top=%s)",
+            target.get("url"),
+            target.get("isTopLevelTarget"),
+        )
+        return True
 
     def _require_started(self):
         if not self.started:
@@ -547,6 +700,9 @@ class Debugger(object):
     def sources(self, url_contains=None):
         """列出已加载的 JS 源。
 
+        覆盖顶层页面和所有跨进程 iframe：Fission 下每个跨源 iframe 是独立
+        target，各自维护自己的源表。
+
         Args:
             url_contains: 只返回 URL 含该子串的源。
 
@@ -554,21 +710,92 @@ class Debugger(object):
             list[Source]
         """
         self._require_started()
-        forms = self._rdp.request(self._thread_actor, "sources").get("sources") or []
+        # 页面可能在上次调用之后新插了 iframe
+        self._drain_pending_targets()
+
         result = []
         by_url = {}
-        for form in forms:
-            source = Source(form)
-            if source.url:
-                # 一个 URL 可能对应多个源：HTML 页面里的每段内联 <script>
-                # 都是独立的源，但共用文档地址。
-                by_url.setdefault(source.url, []).append(source)
-                self._source_urls[source.actor] = source.url
-            if url_contains and url_contains not in source.url:
+        for thread_actor in self._thread_actors():
+            try:
+                forms = (
+                    self._rdp.request(thread_actor, "sources").get("sources") or []
+                )
+            except DebuggerError as exc:
+                # target 可能刚被销毁（iframe 被移除）
+                logger.debug("读取 %s 的源列表失败: %s", thread_actor, exc)
                 continue
-            result.append(source)
+            for form in forms:
+                source = Source(form)
+                self._source_threads[source.actor] = thread_actor
+                if source.url:
+                    # 一个 URL 可能对应多个源：HTML 页面里的每段内联 <script>
+                    # 都是独立的源，但共用文档地址。
+                    by_url.setdefault(source.url, []).append(source)
+                    self._source_urls[source.actor] = source.url
+                if url_contains and url_contains not in source.url:
+                    continue
+                result.append(source)
         self._sources_by_url = by_url
         return result
+
+    def _thread_actors(self):
+        """所有已 attach 的 thread actor，顶层优先。"""
+        with self._targets_lock:
+            actors = list(self._targets)
+            top = self._thread_actor
+        if top in actors:
+            actors.remove(top)
+            actors.insert(0, top)
+        return actors
+
+    def _thread_for_source(self, source):
+        """源所属的 thread actor；未知时退回当前默认 target。"""
+        actor = getattr(source, "actor", None)
+        return self._source_threads.get(actor) or self._thread_actor
+
+    def _paused_thread_actor(self):
+        """真正断住的 thread actor；未暂停时退回默认 target。
+
+        跨进程 iframe 断住时，读调用栈、单步、恢复都必须发给它自己的 thread，
+        发给顶层 target 会报「不在暂停状态」。
+        """
+        with self._state_lock:
+            return self._paused_thread or self._thread_actor
+
+    def _request_all_targets(self, type_, **params):
+        """把一次请求发给所有已 attach 的 target。
+
+        事件断点、XHR 断点、异常暂停这类开关是 per-thread 的：只设顶层 target
+        时，iframe 里触发的事件不会断下来。返回第一个成功的应答。
+
+        Raises:
+            DebuggerError: 所有 target 都失败时抛出最后一个错误
+        """
+        self._drain_pending_targets()
+        first_reply = None
+        last_error = None
+        for thread_actor in self._thread_actors():
+            try:
+                reply = self._rdp.request(thread_actor, type_, **params)
+            except DebuggerError as exc:
+                last_error = exc
+                continue
+            if first_reply is None:
+                first_reply = reply
+        if first_reply is None:
+            raise last_error or DebuggerError("没有可用的调试 target: {}".format(type_))
+        return first_reply
+
+    @property
+    def targets(self):
+        """已 attach 的 target 列表（顶层页面 + 各跨进程 iframe）。
+
+        Returns:
+            list[dict]: 每项含 ``url``、``threadActor``、``isTopLevelTarget``
+            等字段，可用于确认 iframe 是否已进入调试范围。
+        """
+        with self._targets_lock:
+            return list(self._targets.values())
 
     def source_text(self, url_or_source):
         """读取源码文本。
@@ -584,6 +811,12 @@ class Debugger(object):
         Returns:
             str: 完整源码。内联脚本返回的是整个 HTML 文档。
 
+        Note:
+            文档内联脚本（含 iframe 文档里的 ``<script>``）的文本由 HTML 解析器
+            在页面解析时交给 devtools 缓存，而该缓存从 ``start()`` 起才建立。
+            要读这类源，必须在导航之前 ``start()``；导航之后再 start，文本已经
+            丢失，服务端只能按 URL 重新下载，挑战页这类一次性地址会直接失败。
+
         Raises:
             DebuggerError: 源不存在，或返回了无法解码的内容（如 WASM）
         """
@@ -595,7 +828,20 @@ class Debugger(object):
             # 内联脚本共用文档地址且都返回同一份 HTML，取第一个即可
             source = self._resolve_sources(url_or_source)[0]
 
-        body = self._rdp.request(source.actor, "source").get("source")
+        try:
+            body = self._rdp.request(source.actor, "source").get("source")
+        except DebuggerError as exc:
+            # 文档内联脚本的文本由 HTML 解析器在解析时送进 devtools 缓存，而
+            # 该缓存从 start() 开始监听才建立。导航之后才 start()，这份文本就
+            # 已经没了，服务端只能回头按 URL 重新下载；挑战页这类地址往往不可
+            # 重复请求（被拦截或一次性），于是报 NS_ERROR_CONTENT_BLOCKED。
+            if "Could not load the source" in str(exc):
+                raise DebuggerError(
+                    "无法读取 {} 的源码：该源是文档内联脚本，文本只在页面解析时"
+                    "缓存，需要在导航之前调用 page.debugger.start()。"
+                    "原始错误: {}".format(source.url or source.actor, exc)
+                )
+            raise
 
         if isinstance(body, str):
             return body
@@ -614,7 +860,6 @@ class Debugger(object):
         raise DebuggerError(
             "无法读取 {} 的源码文本，服务端返回: {!r}".format(source.url, body)
         )
-
     def breakable_lines(self, url):
         """返回某个源可下断点的行号列表。
 
@@ -624,6 +869,30 @@ class Debugger(object):
         merged = set()
         for source in self._resolve_sources(url):
             merged.update(int(line) for line in self._breakpoint_positions(source))
+        return sorted(merged)
+
+    def breakable_columns(self, url, line):
+        """返回某行上所有可下断点的列号。
+
+        压缩脚本整份只有一行，这一行上可能有上万个断点位置，而
+        :meth:`set_breakpoint` 省略 ``column`` 时只取第一个——那个位置往往
+        根本不会执行，看起来就像断点失效。调试压缩代码时用它拿到候选列，
+        再挑一个真正会跑到的位置下断。
+
+        Args:
+            url: 源 URL。
+            line: 行号（从 1 开始）。
+
+        Returns:
+            list[int]: 升序列号；该行不可下断点时为空列表。
+        """
+        self._require_started()
+        key = str(int(line))
+        merged = set()
+        for source in self._resolve_sources(url):
+            merged.update(
+                int(column) for column in self._breakpoint_positions(source).get(key, [])
+            )
         return sorted(merged)
 
     def set_breakpoint(
@@ -685,8 +954,10 @@ class Debugger(object):
 
         # 同时传 sourceUrl 与 sourceId：服务端在有 sourceUrl 时会把断点应用到
         # 所有同 URL 的源（正是内联脚本需要的），sourceId 只参与定位键。
+        # 断点必须发给拥有该源的 target：iframe 的源归它自己的 thread 管。
+        thread_actor = self._thread_for_source(source)
         self._rdp.request(
-            self._thread_actor,
+            thread_actor,
             "setBreakpoint",
             location={
                 "sourceUrl": source.url,
@@ -698,7 +969,13 @@ class Debugger(object):
         )
 
         breakpoint_ = Breakpoint(
-            source.url, int(line), int(column), source.actor, condition, log_value
+            source.url,
+            int(line),
+            int(column),
+            source.actor,
+            condition,
+            log_value,
+            thread_actor,
         )
         self._breakpoints.append(breakpoint_)
         return breakpoint_
@@ -707,7 +984,7 @@ class Debugger(object):
         """移除一个断点。"""
         self._require_started()
         self._rdp.request(
-            self._thread_actor,
+            breakpoint_.thread_actor or self._thread_actor,
             "removeBreakpoint",
             location={
                 "sourceUrl": breakpoint_.url,
@@ -792,8 +1069,7 @@ class Debugger(object):
             self
         """
         self._require_started()
-        self._rdp.request(
-            self._thread_actor,
+        self._request_all_targets(
             "reconfigure",
             options={
                 "pauseOnExceptions": bool(enabled),
@@ -805,8 +1081,7 @@ class Debugger(object):
     def pause_on_debugger_statement(self, enabled=True):
         """是否在 JS 的 ``debugger`` 语句处暂停（attach 后默认开启）。"""
         self._require_started()
-        self._rdp.request(
-            self._thread_actor,
+        self._request_all_targets(
             "reconfigure",
             options={"shouldPauseOnDebuggerStatement": bool(enabled)},
         )
@@ -820,8 +1095,7 @@ class Debugger(object):
         ``asyncCause`` 说明它是被什么衔接过来的。
         """
         self._require_started()
-        self._rdp.request(
-            self._thread_actor,
+        self._request_all_targets(
             "reconfigure",
             options={
                 "shouldIncludeSavedFrames": bool(enabled),
@@ -841,8 +1115,7 @@ class Debugger(object):
             self
         """
         self._require_started()
-        self._rdp.request(
-            self._thread_actor,
+        self._request_all_targets(
             "reconfigure",
             options={"skipBreakpoints": bool(skip)},
         )
@@ -938,8 +1211,8 @@ class Debugger(object):
             self
         """
         self._require_started()
-        self._rdp.request(
-            self._thread_actor, "setActiveEventBreakpoints", ids=list(ids or [])
+        self._request_all_targets(
+            "setActiveEventBreakpoints", ids=list(ids or [])
         )
         return self
 
@@ -964,16 +1237,15 @@ class Debugger(object):
             bool: 服务端确认结果
         """
         self._require_started()
-        reply = self._rdp.request(
-            self._thread_actor, "setXHRBreakpoint", path=str(path), method=str(method)
+        reply = self._request_all_targets(
+            "setXHRBreakpoint", path=str(path), method=str(method)
         )
         return bool(reply.get("value", True))
 
     def remove_xhr_breakpoint(self, path="", method="ANY"):
         """移除一个 XHR 断点，参数需与设置时一致。"""
         self._require_started()
-        reply = self._rdp.request(
-            self._thread_actor,
+        reply = self._request_all_targets(
             "removeXHRBreakpoint",
             path=str(path),
             method=str(method),
@@ -1000,37 +1272,71 @@ class Debugger(object):
         self._on_paused_cb = callback
         return self
 
-    def pause(self):
-        """立即暂停 JS 执行。"""
+    def pause(self, iframe_url=None):
+        """立即暂停 JS 执行。
+
+        Args:
+            iframe_url: 指定要暂停的 iframe（URL 子串匹配）。省略时暂停顶层页面。
+                跨进程 iframe 的 JS 跑在独立线程上，顶层暂停不会把它停住。
+
+        Returns:
+            self
+        """
         self._require_started()
-        self._rdp.request(self._thread_actor, "interrupt", when="now")
+        thread_actor = self._thread_actor
+        if iframe_url:
+            thread_actor = self._thread_for_url(iframe_url)
+        self._rdp.request(thread_actor, "interrupt", when="now")
         return self
+
+    def _thread_for_url(self, url_contains):
+        """按 URL 子串找到对应 target 的 thread actor。"""
+        self._drain_pending_targets()
+        with self._targets_lock:
+            for thread_actor, target in self._targets.items():
+                if url_contains in (target.get("url") or ""):
+                    return thread_actor
+            known = [t.get("url") or "" for t in self._targets.values()]
+        raise DebuggerError(
+            "没有 URL 含 {!r} 的调试 target，当前有: {}".format(url_contains, known)
+        )
 
     def resume(self):
         """恢复执行。"""
         return self._resume()
 
-    def step_over(self):
-        """单步跳过（不进入函数调用）。"""
-        return self._resume(limit="over")
+    def step_over(self, wait=True, timeout=10):
+        """单步跳过（不进入函数调用）。
 
-    def step_into(self):
-        """单步进入函数调用。"""
-        return self._resume(limit="into")
+        Args:
+            wait: 是否等待重新暂停后再返回。单步本质是「恢复执行，到下一个
+                位置再停」，暂停是异步到达的；不等待就紧接着调用
+                ``resume()``/``frames()`` 会撞上空窗，报「当前未处于暂停状态」。
+            timeout: 等待重新暂停的超时（秒）。超时不报错，只是返回时仍未暂停
+                ——单步可能让执行离开了断点作用域。
 
-    def step_out(self):
-        """跳出当前函数。"""
-        return self._resume(limit="out")
+        Returns:
+            self
+        """
+        return self._resume(limit="over", wait=wait, timeout=timeout)
 
-    def restart_frame(self):
+    def step_into(self, wait=True, timeout=10):
+        """单步进入函数调用。参数含义同 :meth:`step_over`。"""
+        return self._resume(limit="into", wait=wait, timeout=timeout)
+
+    def step_out(self, wait=True, timeout=10):
+        """跳出当前函数。参数含义同 :meth:`step_over`。"""
+        return self._resume(limit="out", wait=wait, timeout=timeout)
+
+    def restart_frame(self, wait=True, timeout=10):
         """回到当前帧的入口重新执行它。
 
         改完条件想重跑一遍这次调用时很有用，不必刷新页面重来。注意函数此前
-        造成的副作用不会被撤销。
+        造成的副作用不会被撤销。参数含义同 :meth:`step_over`。
         """
-        return self._resume(limit="restart")
+        return self._resume(limit="restart", wait=wait, timeout=timeout)
 
-    def _resume(self, limit=None):
+    def _resume(self, limit=None, wait=False, timeout=10):
         self._require_started()
         if not self.paused:
             raise DebuggerError("当前未处于暂停状态")
@@ -1041,14 +1347,33 @@ class Debugger(object):
 
         with self._state_lock:
             self._paused = None
+            thread_actor = self._paused_thread or self._thread_actor
+            self._paused_thread = None
         self._disarm_watchdog()
-        self._rdp.request(self._thread_actor, "resume", **params)
+        # 清掉上一次暂停留在队列里的记录，否则 wait 会立刻拿到旧状态
+        if wait:
+            self._drain_paused_queue()
+        self._rdp.request(thread_actor, "resume", **params)
+        if wait:
+            # 单步会在下一个位置重新暂停，这个事件是异步到达的。不等它，
+            # 紧接着的 resume()/frames() 会撞上空窗报「未处于暂停状态」。
+            self.wait_paused(timeout=timeout)
         return self
+
+    def _drain_paused_queue(self):
+        while True:
+            try:
+                self._paused_queue.get_nowait()
+            except Empty:
+                return
 
     def _handle_paused(self, packet):
         state = PausedState(packet, self._source_urls)
         with self._state_lock:
             self._paused = state
+            # 记下真正断住的 thread：resume / 单步 / 读调用栈都必须发给它，
+            # 发给顶层 target 对 iframe 的暂停无效。
+            self._paused_thread = packet.get("from")
         self._paused_queue.put(state)
         self._arm_watchdog()
         callback = self._on_paused_cb
@@ -1061,6 +1386,7 @@ class Debugger(object):
     def _handle_resumed(self, _packet):
         with self._state_lock:
             self._paused = None
+            self._paused_thread = None
         self._disarm_watchdog()
 
     def _arm_watchdog(self):
@@ -1107,7 +1433,7 @@ class Debugger(object):
             raise DebuggerError("只能在暂停状态下读取调用栈")
         forms = (
             self._rdp.request(
-                self._thread_actor, "frames", start=0, count=int(count)
+                self._paused_thread_actor(), "frames", start=0, count=int(count)
             ).get("frames")
             or []
         )
