@@ -233,6 +233,8 @@ class CapturePacket(object):
 
     def _fallback_fetch_body(self):
         """Replay a GET request with page fetch when BiDi body data is empty."""
+        if not getattr(Settings, "response_body_fetch_fallback", True):
+            return None
         if self.method != "GET" or not self.url or not self._owner:
             return None
         try:
@@ -241,12 +243,22 @@ class CapturePacket(object):
             # ``Content-Encoding: br``. Keep this GET-only replay as a
             # compatibility fallback until Firefox exposes those bodies
             # reliably through network.getData.
-            result = self._owner.run_js(
-                'return fetch(arguments[0], {credentials: "include"})'
-                '.then(r => r.text())',
-                self.url,
-                timeout=15,
-            )
+            sandbox = getattr(Settings, "internal_js_sandbox", None)
+            try:
+                result = self._owner.run_js(
+                    'return fetch(arguments[0], {credentials: "include"})'
+                    '.then(r => r.text())',
+                    self.url,
+                    timeout=15,
+                    sandbox=sandbox,
+                )
+            except TypeError:
+                result = self._owner.run_js(
+                    'return fetch(arguments[0], {credentials: "include"})'
+                    '.then(r => r.text())',
+                    self.url,
+                    timeout=15,
+                )
             if result and isinstance(result, str):
                 return result
         except Exception as exc:

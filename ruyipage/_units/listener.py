@@ -144,14 +144,29 @@ class DataPacket(object):
                 logger.debug('获取监听响应体失败: %s', e)
 
         # 2. DataCollector 未采集到数据时，对 GET 请求用 JS fetch 降级
-        if self._owner and self.method == 'GET' and self.url:
+        if (
+            getattr(Settings, 'response_body_fetch_fallback', True)
+            and self._owner
+            and self.method == 'GET'
+            and self.url
+        ):
             try:
-                result = self._owner.run_js(
-                    'return fetch(arguments[0], {credentials: "include"})'
-                    '.then(r => r.text())',
-                    self.url,
-                    timeout=15,
-                )
+                sandbox = getattr(Settings, 'internal_js_sandbox', None)
+                try:
+                    result = self._owner.run_js(
+                        'return fetch(arguments[0], {credentials: "include"})'
+                        '.then(r => r.text())',
+                        self.url,
+                        timeout=15,
+                        sandbox=sandbox,
+                    )
+                except TypeError:
+                    result = self._owner.run_js(
+                        'return fetch(arguments[0], {credentials: "include"})'
+                        '.then(r => r.text())',
+                        self.url,
+                        timeout=15,
+                    )
                 if result and isinstance(result, str):
                     self.body = result
                     return result

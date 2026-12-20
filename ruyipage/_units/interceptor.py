@@ -554,7 +554,7 @@ class InterceptedRequest(object):
             Settings.response_body_timeout = 20
         """
         if not self._response_collector or not self.request_id:
-            return self._fallback_fetch_body()
+            return None
         if timeout is None:
             timeout = Settings.response_body_timeout
 
@@ -592,22 +592,52 @@ class InterceptedRequest(object):
 
     def _fallback_fetch_body(self) -> Optional[str]:
         """当 DataCollector 拿不到数据时，对 GET 请求用页面 fetch 重放读取。"""
+        if not getattr(Settings, "response_body_fetch_fallback", True):
+            return None
         if self._method != "GET" or not self._url:
             return None
         page = getattr(self._interceptor, '_owner', None) if self._interceptor else None
         if not page:
             return None
+
+        # 防重入保护：同一拦截器对同一 URL 的降级 fetch 再次进入拦截回调时，
+        # 绝不允许递归重放，避免弱网/超时场景下请求风暴自放大。
+        lock = getattr(self._interceptor, '_fallback_lock', None)
+        inflight = getattr(self._interceptor, '_fallback_inflight_urls', None)
+        tracked = False
+        if lock is not None and inflight is not None:
+            with lock:
+                if self._url in inflight:
+                    logger.debug("跳过递归 JS fetch 降级重放: %s", self._url)
+                    return None
+                inflight.add(self._url)
+                tracked = True
+
         try:
-            result = page.run_js(
-                'return fetch(arguments[0], {credentials: "include"})'
-                '.then(r => r.text())',
-                self._url,
-                timeout=15,
-            )
+            sandbox = getattr(Settings, "internal_js_sandbox", None)
+            try:
+                result = page.run_js(
+                    'return fetch(arguments[0], {credentials: "include"})'
+                    '.then(r => r.text())',
+                    self._url,
+                    timeout=15,
+                    sandbox=sandbox,
+                )
+            except TypeError:
+                result = page.run_js(
+                    'return fetch(arguments[0], {credentials: "include"})'
+                    '.then(r => r.text())',
+                    self._url,
+                    timeout=15,
+                )
             if result and isinstance(result, str):
                 return result
         except Exception as e:
             logger.debug("JS fetch 降级读取失败: %s", e)
+        finally:
+            if tracked:
+                with lock:
+                    inflight.discard(self._url)
         return None
 
     # ------------------------------------------------------------------
@@ -1012,6 +1042,8 @@ class Interceptor(object):
         self._retired_subscriptions = []
         self._handler = None
         self._queue = Queue()
+        self._fallback_lock = threading.Lock()
+        self._fallback_inflight_urls = set()
 
     def _cleanup_retired_resources(self):
         """清理上一轮 stop() 之后延迟保留的资源。
