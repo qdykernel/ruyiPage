@@ -36,6 +36,8 @@ _GEOMETRY_FAILURE_HINT = (
     "或更换/升级 Firefox 内核后重试。"
 )
 
+_SANDBOX_UNSET = object()
+
 
 if TYPE_CHECKING:
     from .none_element import NoneElement
@@ -449,7 +451,7 @@ class FirefoxElement(BaseElement):
         Returns:
             属性值
         """
-        return self._run_safe("(el, name) => el[name]", name)
+        return self._run_safe("(el, name) => el[name]", name, sandbox=None)
 
     def style(self, name, pseudo="") -> str:
         """获取计算样式
@@ -910,7 +912,7 @@ class FirefoxElement(BaseElement):
 
     # ===== 元素上执行 JS =====
 
-    def run_js(self, script, *args):
+    def run_js(self, script, *args, sandbox=None):
         """在元素上执行 JavaScript，元素作为 this
 
         Uses ``script.callFunction`` with ``this`` bound to the element.
@@ -918,6 +920,7 @@ class FirefoxElement(BaseElement):
         Args:
             script: JS 函数声明字符串，可以通过 ``this`` 访问元素
             *args: 传递给脚本的参数
+            sandbox: BiDi sandbox 名称（默认 None 在主世界执行）
 
         Returns:
             JS 执行的返回值（自动转换为 Python 对象）
@@ -930,7 +933,10 @@ class FirefoxElement(BaseElement):
         from .._functions.bidi_values import serialize_value
 
         serialized_args = [serialize_value(a) for a in args] if args else None
-        this_ref = make_shared_ref(self._shared_id, self._handle)
+        # handle 绑定到创建它的 realm；切到 sandbox 时仅用跨 realm 的 sharedId。
+        this_ref = make_shared_ref(
+            self._shared_id, None if sandbox else self._handle
+        )
 
         try:
             result = bidi_script.call_function(
@@ -940,6 +946,7 @@ class FirefoxElement(BaseElement):
                 arguments=serialized_args,
                 this=this_ref,
                 serialization_options={"maxDomDepth": 0, "includeShadowTree": "open"},
+                sandbox=sandbox,
             )
 
             if result.get("type") == "exception":
@@ -948,7 +955,9 @@ class FirefoxElement(BaseElement):
                 if _is_node_lost_error(err_text):
                     # Try refresh once
                     if self._refresh_id():
-                        this_ref = make_shared_ref(self._shared_id, self._handle)
+                        this_ref = make_shared_ref(
+                            self._shared_id, None if sandbox else self._handle
+                        )
                         result = bidi_script.call_function(
                             self._owner._driver._browser_driver,
                             self._owner._context_id,
@@ -959,6 +968,7 @@ class FirefoxElement(BaseElement):
                                 "maxDomDepth": 0,
                                 "includeShadowTree": "open",
                             },
+                            sandbox=sandbox,
                         )
                         if result.get("type") == "exception":
                             details = result.get("exceptionDetails", {})
@@ -1353,7 +1363,7 @@ class FirefoxElement(BaseElement):
 
         return result
 
-    def _run_safe(self, func_declaration, *args):
+    def _run_safe(self, func_declaration, *args, sandbox=_SANDBOX_UNSET):
         """在元素上安全执行 JS 函数，自动处理 ElementLostError
 
         如果调用失败且错误是 'no such node'，会尝试 _refresh_id() 一次后重试。
@@ -1361,27 +1371,29 @@ class FirefoxElement(BaseElement):
         Args:
             func_declaration: JS 函数声明，第一个参数是元素
             *args: 额外参数
+            sandbox: BiDi 沙箱名称；默认使用 ``Settings.internal_js_sandbox``
 
         Returns:
             Python 原生值
         """
-        result = self._call_js_on_self_safe(func_declaration, *args)
+        result = self._call_js_on_self_safe(func_declaration, *args, sandbox=sandbox)
         return parse_value(result) if isinstance(result, dict) else result
 
-    def _call_js_on_self(self, func_declaration, *args):
+    def _call_js_on_self(self, func_declaration, *args, sandbox=_SANDBOX_UNSET):
         """在元素上执行 JS 函数，返回 Python 值
 
         Args:
             func_declaration: JS 函数声明，第一个参数是元素
             *args: 额外参数
+            sandbox: BiDi 沙箱名称；默认使用 ``Settings.internal_js_sandbox``
 
         Returns:
             Python 原生值
         """
-        result = self._call_js_on_self_raw(func_declaration, *args)
+        result = self._call_js_on_self_raw(func_declaration, *args, sandbox=sandbox)
         return parse_value(result) if isinstance(result, dict) else result
 
-    def _call_js_on_self_safe(self, func_declaration, *args):
+    def _call_js_on_self_safe(self, func_declaration, *args, sandbox=_SANDBOX_UNSET):
         """在元素上执行 JS 函数，处理 ElementLostError 并自动重试
 
         如果遇到 'no such node' 错误，先尝试 _refresh_id() 重新定位，
@@ -1390,11 +1402,12 @@ class FirefoxElement(BaseElement):
         Args:
             func_declaration: JS 函数声明
             *args: 额外参数
+            sandbox: BiDi 沙箱名称；默认使用 ``Settings.internal_js_sandbox``
 
         Returns:
             BiDi RemoteValue 字典
         """
-        result = self._call_js_on_self_raw(func_declaration, *args)
+        result = self._call_js_on_self_raw(func_declaration, *args, sandbox=sandbox)
         if result is not None:
             return result
 
@@ -1402,7 +1415,9 @@ class FirefoxElement(BaseElement):
         # 但也可能是合法的 None 返回值。如果有丢失标记则重试。
         return result
 
-    def _call_js_on_self_raw(self, func_declaration, *args, serialization_options=None):
+    def _call_js_on_self_raw(
+        self, func_declaration, *args, serialization_options=None, sandbox=_SANDBOX_UNSET
+    ):
         """在元素上执行 JS 函数，返回原始 BiDi 结果
 
         当遇到 'no such node' 错误时，尝试 _refresh_id() 一次后重试。
@@ -1410,11 +1425,19 @@ class FirefoxElement(BaseElement):
         Args:
             func_declaration: JS 函数声明
             *args: 额外参数
+            serialization_options: BiDi 序列化选项
+            sandbox: BiDi 沙箱名称；默认使用 ``Settings.internal_js_sandbox``
 
         Returns:
             BiDi RemoteValue 字典
         """
         from .._functions.bidi_values import serialize_value
+
+        resolved_sandbox = (
+            getattr(Settings, "internal_js_sandbox", None)
+            if sandbox is _SANDBOX_UNSET
+            else sandbox
+        )
 
         if serialization_options is None:
             # maxObjectDepth 显式声明为 null（不限深度）。W3C 默认即为 null，
@@ -1426,8 +1449,11 @@ class FirefoxElement(BaseElement):
                 "includeShadowTree": "open",
             }
 
-        # 构建参数：第一个是 self 的 SharedReference，后面是额外参数
-        arguments = [make_shared_ref(self._shared_id, self._handle)]
+        # 构建参数：第一个是 self 的 SharedReference，后面是额外参数。
+        # handle 绑定到创建它的 realm；切到 sandbox 时仅传跨 realm 的 sharedId。
+        arguments = [
+            make_shared_ref(self._shared_id, None if resolved_sandbox else self._handle)
+        ]
         for arg in args:
             if arg is None:
                 arguments.append({"type": "undefined"})
@@ -1437,12 +1463,17 @@ class FirefoxElement(BaseElement):
                 arguments.append(serialize_value(arg))
 
         try:
+            call_kwargs = {
+                "arguments": arguments,
+                "serialization_options": serialization_options,
+            }
+            if resolved_sandbox:
+                call_kwargs["sandbox"] = resolved_sandbox
             result = bidi_script.call_function(
                 self._owner._driver._browser_driver,
                 self._owner._context_id,
                 func_declaration,
-                arguments=arguments,
-                serialization_options=serialization_options,
+                **call_kwargs,
             )
 
             if result.get("type") == "exception":
@@ -1452,13 +1483,14 @@ class FirefoxElement(BaseElement):
                     # 尝试重新定位元素并重试
                     if self._refresh_id():
                         # 重建参数（shared_id 已更新）
-                        arguments[0] = make_shared_ref(self._shared_id, self._handle)
+                        arguments[0] = make_shared_ref(
+                            self._shared_id, None if resolved_sandbox else self._handle
+                        )
                         retry_result = bidi_script.call_function(
                             self._owner._driver._browser_driver,
                             self._owner._context_id,
                             func_declaration,
-                            arguments=arguments,
-                            serialization_options=serialization_options,
+                            **call_kwargs,
                         )
                         if retry_result.get("type") == "exception":
                             raise ElementLostError(

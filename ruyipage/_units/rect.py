@@ -1,6 +1,18 @@
 # -*- coding: utf-8 -*-
 """Rect - 位置/尺寸信息"""
 
+from .._functions.settings import Settings
+
+
+def _run_internal_js(owner, script):
+    sandbox = getattr(Settings, "internal_js_sandbox", None)
+    if sandbox:
+        try:
+            return owner.run_js(script, sandbox=sandbox)
+        except TypeError:
+            pass
+    return owner.run_js(script)
+
 
 class TabRect(object):
     """页面视口位置/尺寸"""
@@ -11,7 +23,7 @@ class TabRect(object):
     @property
     def window_size(self):
         """窗口大小 (width, height)"""
-        result = self._owner.run_js("({w: window.outerWidth, h: window.outerHeight})")
+        result = _run_internal_js(self._owner, "({w: window.outerWidth, h: window.outerHeight})")
         if result:
             return result.get("w", 0), result.get("h", 0)
         return 0, 0
@@ -19,7 +31,7 @@ class TabRect(object):
     @property
     def viewport_size(self):
         """视口大小 (width, height)"""
-        result = self._owner.run_js("({w: window.innerWidth, h: window.innerHeight})")
+        result = _run_internal_js(self._owner, "({w: window.innerWidth, h: window.innerHeight})")
         if result:
             return result.get("w", 0), result.get("h", 0)
         return 0, 0
@@ -27,7 +39,7 @@ class TabRect(object):
     @property
     def page_size(self):
         """页面完整大小 (width, height)"""
-        result = self._owner.run_js("""({
+        result = _run_internal_js(self._owner, """({
             w: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0),
             h: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)
         })""")
@@ -38,7 +50,7 @@ class TabRect(object):
     @property
     def scroll_position(self):
         """当前滚动位置 (x, y)"""
-        result = self._owner.run_js("({x: window.scrollX, y: window.scrollY})")
+        result = _run_internal_js(self._owner, "({x: window.scrollX, y: window.scrollY})")
         if result:
             return result.get("x", 0), result.get("y", 0)
         return 0, 0
@@ -46,7 +58,7 @@ class TabRect(object):
     @property
     def window_location(self):
         """窗口位置 (x, y)"""
-        result = self._owner.run_js("({x: window.screenX, y: window.screenY})")
+        result = _run_internal_js(self._owner, "({x: window.screenX, y: window.screenY})")
         if result:
             return result.get("x", 0), result.get("y", 0)
         return 0, 0

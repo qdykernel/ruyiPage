@@ -27,8 +27,14 @@ class PageStates(object):
     @property
     def is_alive(self):
         """连接是否正常"""
+        from .._functions.settings import Settings
+
         try:
-            self._owner.run_js('1')
+            sandbox = getattr(Settings, 'internal_js_sandbox', None)
+            try:
+                self._owner.run_js('1', sandbox=sandbox)
+            except TypeError:
+                self._owner.run_js('1')
             return True
         except Exception:
             return False

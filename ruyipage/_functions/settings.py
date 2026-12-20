@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """全局设置"""
 
+import secrets
+
 
 class Settings(object):
     """全局配置，类属性直接使用，无需实例化"""
@@ -34,6 +36,14 @@ class Settings(object):
 
     # 响应体读取默认超时（秒）
     response_body_timeout = 10
+
+    # DataCollector 未采集到响应体时，是否允许对 GET 请求降级页面 fetch() 重放。
+    # 设为 False 可彻底禁止框架隐式重放网络请求（规避风控与重放风险）。
+    response_body_fetch_fallback = True
+
+    # 框架内部只读 DOM/几何探测使用的 BiDi 隔离世界（sandbox）名称。
+    # 进程启动时生成无特征短随机名，同进程内复用同一隔离世界；设为 None 可回退主世界。
+    internal_js_sandbox = secrets.token_hex(4)
 
     # page.listen 历史缓冲区最大数据包数，超出后丢弃最旧的包。
     # 长时间监听高流量站点时，该上限决定了内存占用的天花板。

@@ -63,9 +63,13 @@ class PageScroller(object):
 
     def to_bottom(self):
         """滚动到底部"""
+        from .._functions.settings import Settings
+
+        sandbox = getattr(Settings, "internal_js_sandbox", None)
         self._scroll_until(
             lambda: self._owner.run_js(
-                "window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2"
+                "window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2",
+                sandbox=sandbox,
             ),
             step_y=800,
         )
@@ -78,9 +82,13 @@ class PageScroller(object):
 
     def to_rightmost(self):
         """滚动到最右侧"""
+        from .._functions.settings import Settings
+
+        sandbox = getattr(Settings, "internal_js_sandbox", None)
         self._scroll_until(
             lambda: self._owner.run_js(
-                "window.innerWidth + window.scrollX >= document.documentElement.scrollWidth - 2"
+                "window.innerWidth + window.scrollX >= document.documentElement.scrollWidth - 2",
+                sandbox=sandbox,
             ),
             step_x=800,
         )
